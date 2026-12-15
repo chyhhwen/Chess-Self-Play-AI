@@ -253,6 +253,8 @@ def main() -> None:
             raise SystemExit(f"{latest} 是 {net.blocks}×{net.channels} 的網路，跟設定不同；換一個 --run")
         opt = torch.optim.AdamW(net.parameters(), lr=cfg["lr"], weight_decay=cfg["weight_decay"])
         opt.load_state_dict(ck["opt"])
+        for g in opt.param_groups:   # load_state_dict 會把 lr 蓋回存檔的值，改用這次的設定
+            g["lr"], g["weight_decay"] = cfg["lr"], cfg["weight_decay"]
         state.update(ck["state"])
         print(f"從 {latest.relative_to(ROOT)} 接著練：第 {state['step']} 步、{state['games']} 盤")
     else:
