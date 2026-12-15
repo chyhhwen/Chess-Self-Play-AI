@@ -6,6 +6,9 @@
 評估多了城堡殺王和 Elo 曲線。雲端只能用 CPU 做小規模驗證（見「階段 2：雲端驗證」），
 長時間訓練和認輸門檻要在 4070 上跑、上調（見「階段 2：要在 4070 上定的數字」）。
 
+階段 3（放上網站）先做了不用訓練好權重的兩項：匯出 ONNX 並比對數字、給網站 JS 比對用的編碼對照表
+（見「階段 3：網站用的檔案」）。網站那邊的 `js/ai.js`、`js/ai-worker.js` 還沒寫。
+
 階段 1（小網路自我對弈、整條流程跑通）的結果在「階段 1：雲端實測」。
 
 ## 資料夾
@@ -20,10 +23,11 @@
 | `src/baseline.rs` | 對照組：亂走、只算子力 |
 | `src/rng.rs` | 小型亂數產生器，固定種子可以重現同一批對局 |
 | `src/python.rs` | Python 模組 `chesszero`（PyO3 + maturin） |
-| `src/bin/randgames.rs` | 亂走對局匯出成 JSONL，給交叉檢查用 |
+| `src/bin/randgames.rs` | 亂走對局匯出成 JSONL，給交叉檢查用；加 `--encode` 多匯出每個局面的編碼和走法編號 |
 | `tests/` | perft、編號來回、翻轉對稱、結束規則、搜尋（`cargo test`） |
 | `net.py` | 網路（殘差網路）、存檔讀檔、把一批局面丟給網路 |
 | `train.py` | 主程式：自我對弈 → 訓練 → 存檔 → 評估，一直循環 |
+| `export_onnx.py` | 網路匯出成 ONNX（給網站），比對 PyTorch 和 onnxruntime 的數字 |
 | `evaluate.py` | 跟亂走、只算子力、舊版下棋（附 Elo 差），加一步殺、王后殺王、城堡殺王三個測試 |
 | `python_tests/` | Python 模組、網路、訓練一步的冒煙測試 |
 | `tools/crosscheck.mjs` | 用 chess 網站的 `js/game.js` 重播對局，跟 Rust 比 |
@@ -129,7 +133,8 @@ python -m unittest discover python_tests
 ```
 
 確認：`cargo test` 每一段都是 `test result: ok`（共 21 個測試），unittest 最後一行是 `OK`。
-unittest 共 12 個測試；還沒裝 PyTorch 的話，要 PyTorch 的 5 個會顯示 skipped，裝了第 8 步再跑一次。
+unittest 共 13 個測試；還沒裝 PyTorch 的話，要 PyTorch 的 6 個會顯示 skipped，裝了第 8 步再跑一次。
+ONNX 那 1 個還要裝 onnxscript、onnxruntime（第 11 步），沒裝也是 skipped。
 
 ### 6. 跟網站交叉檢查
 
@@ -227,6 +232,29 @@ python evaluate.py runs/main/latest.pt
 和對亂走、對只算子力各 100 盤的得分和 Elo 差。實際下棋的一步殺應該是 100%（一步殺檢查開著）。
 `--vs runs/main/net_0003.pt` 是跟舊版下；`--untrained` 量沒訓練過的 10 × 128 網路當對照
 （小網路加 `--blocks 6 --channels 64`）。
+
+### 11. 匯出 ONNX（給網站）
+
+```
+pip install onnxscript onnxruntime
+python export_onnx.py runs/main/latest.pt
+```
+
+第一行裝兩個套件（onnxscript 會順便裝 onnx），只有匯出要用，訓練不用。
+第二行產生 `runs/main/latest.onnx`，再拿 1,000 個亂走對局裡的局面，各用 PyTorch 和 onnxruntime 跑一次比數字。
+還沒有訓練好的網路時，可以用 `--random` 試整條流程（10 × 128 隨機權重，寫到 `tools/out/random-10x128.onnx`）。
+
+確認：最後一行印出 `一致`，結束碼 0。上面幾行是 logit、價值、合法走法機率的最大差（上限 1e-3、1e-4、1e-4）。
+
+### 12. 網站用的編碼對照表
+
+```
+cargo run --release --bin randgames -- --games 30 --encode --out tools/out/encoding.jsonl
+```
+
+確認：印出 `30 盤、4950 個半回合`，檔案約 2.1 MB。同一版程式每次產生的檔案都一樣。
+這個檔要複製到 chess 網站專案，給網站的 `node --test` 用（見「階段 3：網站之後要做的」）。
+Rust 的規則或編碼改過（例如套了 FIDE 補丁），要重新產生一次再複製。
 
 ## 階段 1：怎麼運作
 
@@ -396,6 +424,62 @@ python evaluate.py runs/main/latest.pt
 
 城堡殺王是用來看「開了認輸、自我對弈少下殘局之後，網路還會不會收官」。這次雲端沒有跑「不認輸」對照，
 所以認輸有沒有拖累殘局還不知道：在 4070 上可以拿 `--resign -1` 另開一個 run 比。
+
+## 階段 3：網站用的檔案
+
+這次只做不用訓練好權重的部分，雲端 4 核心 CPU（2026-12-15）量的數字。
+
+**ONNX（`export_onnx.py`）：** 輸入 `planes` (N, 20, 8, 8)，輸出 `policy` (N, 4672) 和 `value` (N,)，
+跟 `net.py` 一樣都從輪到走的那方看；N 可以是任何批次大小，BatchNorm 匯出時已經併進卷積。
+ONNX 檔的 metadata 記了 blocks、channels、planes、policy_size 和來源存檔。
+
+| 比對 | 局面 | logit 最大差 | 價值最大差 |
+| --- | --- | --- | --- |
+| 10 × 128 隨機權重：PyTorch 對 onnxruntime 1.32（Python） | 1,000 | 8.9e-7 | 2.5e-7 |
+| 4 × 32 訓練 3 分鐘的存檔：同上 | 1,000 | 3.8e-6 | 4.4e-7 |
+| 10 × 128 隨機權重：PyTorch 對 onnxruntime-web 1.31（Node，WASM） | 300 | 8.9e-7 | 2.1e-7 |
+| 4 × 32 存檔：同上 | 300 | 3.0e-6 | 2.4e-7 |
+
+- 合法走法 softmax 後的機率最大差 2.5e-7，網路第一名走法 100% 一致；改成一次一個局面（批次 1）跑，差也在同一個量級。
+- 隨機權重會把 BatchNorm 的統計值打亂再匯出，不然預設值（平均 0、變異數 1）併進卷積等於沒併，比不出錯。
+  只把一個 BatchNorm 的平均值加 0.01（2 × 16 的小網路），比對就會印 `不一致`（logit 差 1.1e-3）。
+- 10 × 128 的 ONNX 檔 12.9 MB（float32）。
+- 速度參考：onnxruntime-web 在 Node 單執行緒，10 × 128 一個局面約 16 ms（批次 8、32 每個局面也差不多），
+  所以每步搜尋 32 次約 0.5 秒。瀏覽器的實際速度要在網站上量。
+- onnxruntime-web 那兩行是另外寫腳本量的，沒有放進專案（要另裝 npm 套件）。
+
+**編碼對照表（`randgames --encode`）：** 每盤多一個 `enc` 欄位，每個局面（含起始局面，跟 `check` 對齊）一項：
+
+```
+{"planes": [[4], 0, [31], …, 0, 1], "legal": [["b2b3", 9], ["b2b4", 73], …]}
+```
+
+- `planes` 20 項對應 `src/encode.rs` 的 20 張平面，每張攤平成 [橫列][直行] 64 格。
+  數字 = 整張都是這個值；陣列 = 這些格子是 1、其他是 0。半回合計數 ÷ 100 是 f32，JS 比的時候先 `Math.fround`。
+- `legal` 是合法走法（UCI，入堡是 e1g1）和編號，照 UCI 排序。
+- `--games 30`：前 22 盤是交叉檢查本來就有的固定局面（入堡、吃過路兵、升變、子力不足、重複局面），後 8 盤亂走。
+  4,980 個局面、108,989 個合法走法；其中黑方走 2,482 個、吃過路兵平面有標的 10 個、重複平面是 1 的 40 個、
+  入堡走法 239 個、低升變走法 678 個、入堡權利的組合 15 種。
+- 照 JS 的讀法展開，跟 Python 模組（`encode()`、`legal_indices()`、`index_move()`）逐局面比過：0 不一致。
+- 沒加 `--encode` 時輸出跟以前一字不差，交叉檢查不受影響。
+
+系統多了什麼：新檔 1 個（`export_onnx.py`，156 行），`randgames.rs` +39 −1 行，`python_tests/test_net.py` 多 1 個測試。
+新依賴 2 個 Python 套件，只有匯出和那個測試會用：`onnxscript`（PyTorch 2.9 之後內建的匯出器要它，會帶 onnx、onnx_ir、ml_dtypes）、
+`onnxruntime`（比對用）。沒寫進 `pyproject.toml`，跟 PyTorch 一樣手動裝。Rust 沒有新依賴。
+
+## 階段 3：網站之後要做的
+
+這些要改 chess 網站專案（這次沒動）：
+
+1. **對照表測試：** 把 `tools/out/encoding.jsonl` 複製到網站的測試資料夾，寫一個 `node --test`：
+   每盤用 `js/game.js` 照 `moves` 重播，每個局面比 JS 算的 20 張平面（照上面的規則展開）、
+   每個合法走法的編號（走法 → 編號、編號 → 走法兩個方向），和合法走法的集合。
+2. **`js/ai.js`：** 盤面編碼和走法編號，照 `src/encode.rs`、`src/moveindex.rs` 開頭的註解寫，用第 1 步的測試對。
+   要注意的三處：黑方走時棋盤上下翻（格子 ^ 56）、重複平面照網站自己判重複的方式（chess.js）、吃過路兵平面只標能合法吃的格子。
+3. **`js/ai-worker.js`：** 在 Web Worker 用 onnxruntime-web 載入 `.onnx`，輸入 `planes`，
+   `policy` 只取合法走法的編號再 softmax，`value` 是輪到走那方的勝負估計。
+4. **還沒定的：** 網站上要不要搜尋、搜幾次（每次 16 ms 左右）；12.9 MB 的模型檔怎麼放（直接進 repo、Git LFS 或改成 float16 減半）。
+   這些等 4070 練出網路、在瀏覽器量過速度再決定。
 
 ## Python 模組
 

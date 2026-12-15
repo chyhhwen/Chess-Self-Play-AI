@@ -9,10 +9,20 @@
 //!   winner  "w"、"b" 或 null；reason 結束原因；max_plies 步數上限
 //!
 //! 前幾盤是固定的局面或開頭棋步（入堡、吃過路兵、升變、子力不足、重複局面的特例），之後照亂走下完。
+//!
+//! 加 --encode 再多一個欄位，給網站的 JS 盤面編碼、走法編號比對（`node --test`）：
+//!   cargo run --release --bin randgames -- --games 30 --encode --out tools/out/encoding.jsonl
+//!   enc     每個局面（跟 check 一樣含起始局面）一個 {"planes": [...], "legal": [[uci, 編號], …]}
+//!           planes 有 20 項，對應 src/encode.rs 的 20 張平面，每張攤平成 [橫列][直行] 64 格：
+//!             數字 = 整張都是這個值（例如半回合計數 ÷ 100，是 f32，比對時用 Math.fround）
+//!             陣列 = 這些格子是 1、其他是 0
+//!           legal 是合法走法和它的編號（src/moveindex.rs），照 UCI 排序
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
 
+use chesszero::encode::{encode, PLANES};
+use chesszero::moveindex::move_to_index;
 use chesszero::rng::Rng;
 use chesszero::rules::{color_char, to_uci, Game, MAX_PLIES, START_FEN};
 
@@ -65,6 +75,28 @@ fn check(g: &Game) -> u32 {
     fnv1a(&format!("{}|{}", g.fen(), legal.join(",")))
 }
 
+/// --encode 的一個局面：{"planes":[...],"legal":[[uci,編號],…]}
+fn enc(g: &Game) -> String {
+    let x = encode(g);
+    let planes: Vec<String> = (0..PLANES)
+        .map(|p| {
+            let plane = &x[p * 64..(p + 1) * 64];
+            if plane.iter().all(|&v| v == plane[0]) {
+                format!("{}", plane[0])
+            } else {
+                assert!(plane.iter().all(|&v| v == 0.0 || v == 1.0), "第 {p} 張平面不是 0/1");
+                let ones: Vec<String> = (0..64).filter(|&i| plane[i] == 1.0).map(|i| i.to_string()).collect();
+                format!("[{}]", ones.join(","))
+            }
+        })
+        .collect();
+    let mut legal: Vec<(String, usize)> =
+        g.legal_moves().into_iter().map(|m| (to_uci(g.board(), m), move_to_index(g.board(), m))).collect();
+    legal.sort();
+    let legal: Vec<String> = legal.iter().map(|(u, i)| format!("[\"{u}\",{i}]")).collect();
+    format!("{{\"planes\":[{}],\"legal\":[{}]}}", planes.join(","), legal.join(","))
+}
+
 fn arg(args: &[String], name: &str, default: &str) -> String {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned().unwrap_or(default.to_string())
 }
@@ -74,6 +106,7 @@ fn main() -> std::io::Result<()> {
     let games: usize = arg(&args, "--games", "20000").parse().expect("--games");
     let seed: u64 = arg(&args, "--seed", "1").parse().expect("--seed");
     let out = arg(&args, "--out", "tools/out/games.jsonl");
+    let with_enc = args.iter().any(|a| a == "--encode");
     if let Some(dir) = std::path::Path::new(&out).parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -86,6 +119,7 @@ fn main() -> std::io::Result<()> {
         let mut g = Game::from_fen(fen, MAX_PLIES).unwrap();
         let mut moves = Vec::new();
         let mut checks = vec![check(&g)];
+        let mut encs = if with_enc { vec![enc(&g)] } else { Vec::new() };
         let mut fixed = opening.split_whitespace();
         while !g.is_over() {
             let uci = match fixed.next() {
@@ -98,15 +132,19 @@ fn main() -> std::io::Result<()> {
             g.play_uci(&uci).unwrap_or_else(|e| panic!("第 {n} 盤：{e}"));
             moves.push(format!("\"{uci}\""));
             checks.push(check(&g));
+            if with_enc {
+                encs.push(enc(&g));
+            }
         }
         plies += moves.len();
         let o = g.outcome().unwrap();
         let winner = o.winner.map_or("null".to_string(), |c| format!("\"{}\"", color_char(c)));
         let fen_field = if fen == START_FEN { String::new() } else { format!("\"fen\":\"{fen}\",") };
         let checks: Vec<String> = checks.iter().map(|c| c.to_string()).collect();
+        let enc_field = if with_enc { format!(",\"enc\":[{}]", encs.join(",")) } else { String::new() };
         writeln!(
             w,
-            "{{{fen_field}\"moves\":[{}],\"check\":[{}],\"winner\":{winner},\"reason\":\"{}\",\"max_plies\":{MAX_PLIES}}}",
+            "{{{fen_field}\"moves\":[{}],\"check\":[{}],\"winner\":{winner},\"reason\":\"{}\",\"max_plies\":{MAX_PLIES}{enc_field}}}",
             moves.join(","),
             checks.join(","),
             o.reason.as_str()

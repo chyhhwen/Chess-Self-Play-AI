@@ -81,5 +81,26 @@ class EvalHelpersTest(unittest.TestCase):
         self.assertEqual(resign_fp(checks, -0.999), (None, 0))
 
 
+def _has(*mods):
+    import importlib.util
+    return all(importlib.util.find_spec(m) for m in mods)
+
+
+@unittest.skipIf(torch is None or not _has("onnxscript", "onnxruntime"), "沒有裝 PyTorch、onnxscript、onnxruntime")
+class OnnxTest(unittest.TestCase):
+    def test_export_matches_pytorch(self):
+        import contextlib
+        import io
+        import tempfile
+        from export_onnx import compare, export, random_net
+        net = random_net(1, 8, seed=0)
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):   # 不印比對結果
+            path = Path(d) / "t.onnx"
+            export(net, path, {"blocks": 1})
+            self.assertTrue(compare(net, path, 40, seed=0))
+            other = random_net(1, 8, seed=1)               # 不同權重要比得出來
+            self.assertFalse(compare(other, path, 40, seed=0))
+
+
 if __name__ == "__main__":
     unittest.main()
