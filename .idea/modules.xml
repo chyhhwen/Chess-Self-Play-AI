@@ -2,7 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/.idea/Chess-Self-Play-AI.iml" filepath="$PROJECT_DIR$/.idea/Chess-Self-Play-AI.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/chesszero.iml" filepath="$PROJECT_DIR$/.idea/chesszero.iml" />
     </modules>
   </component>
 </project>
