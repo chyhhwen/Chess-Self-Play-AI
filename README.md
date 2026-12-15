@@ -98,6 +98,9 @@ PowerShell 說「無法載入，因為這個系統上已停用指令碼執行」
 Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 ```
 
+不想改這個設定也可以不啟用：之後指令開頭的 `python` 都換成 `.venv\Scripts\python.exe`，
+`pip` 換成 `.venv\Scripts\python.exe -m pip`，`maturin` 換成 `.venv\Scripts\maturin.exe`（會自己找到 `.venv`）。
+
 啟用（Linux）：
 
 ```

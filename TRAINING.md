@@ -2,6 +2,7 @@
 
 怎麼在 4070 上訓練、看哪些數字、什麼情況調什麼。安裝見 README「在自己電腦上裝」（第 1～8 步），
 設計和取捨見 `plan.md`。以下指令都在專案資料夾、已啟用 `.venv` 的 PowerShell 裡跑。
+沒啟用 `.venv` 的話，把開頭的 `python` 換成 `.venv\Scripts\python.exe`（見 README 第 2 步）。
 
 ## 開始之前：兩個檢查
 
