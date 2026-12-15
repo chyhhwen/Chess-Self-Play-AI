@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>自我對弈</title>
+  <link rel="stylesheet" href="/site/css/style.css">
+  <link rel="stylesheet" href="/viewer/viewer.css">
+</head>
+<body>
+  <header class="viewer-head">
+    <h1>自我對弈</h1>
+    <span id="conn" class="conn">連線中…</span>
+  </header>
+  <main class="viewer">
+    <section id="boards" class="boards" aria-label="正在下的棋局"></section>
+    <aside class="stats">
+      <h2>統計</h2>
+      <dl id="stats"></dl>
+    </aside>
+  </main>
+  <script type="module" src="/viewer/viewer.js"></script>
+</body>
+</html>

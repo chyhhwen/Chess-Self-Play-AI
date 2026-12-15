@@ -1,0 +1,60 @@
+diff --git a/vendor/chess.js b/vendor/chess.js
+index c0006f7..314f55e 100644
+--- a/vendor/chess.js
++++ b/vendor/chess.js
+@@ -1881,6 +1881,7 @@ class Chess {
+         this._halfMoves = parseInt(tokens[4], 10);
+         this._moveNumber = parseInt(tokens[5], 10);
+         this._hash = this._computeHash();
++        this._dropIllegalEp();
+         this._updateSetup(fen);
+         this._incPositionCount();
+     }
+@@ -2168,7 +2169,39 @@ class Chess {
+         if (!attackers.some(canCapture)) {
+             this._hash ^= this._epKey();
+             this._epSquare = EMPTY;
++            return;
++        }
++        this._dropIllegalEp();
++    }
++    // 照 FIDE：沒有能合法吃過路兵的兵（例如被牽制）就不算吃過路兵格，hash 和重複局面也不算
++    _dropIllegalEp() {
++        if (this._epSquare === EMPTY) {
++            return;
+         }
++        const us = this._turn;
++        const pawnSquare = this._epSquare + (us === WHITE ? 16 : -16);
++        for (const from of [pawnSquare - 1, pawnSquare + 1]) {
++            if (from & 0x88 ||
++                this._board[from]?.color !== us ||
++                this._board[from]?.type !== PAWN) {
++                continue;
++            }
++            this._makeMove({
++                color: us,
++                from,
++                to: this._epSquare,
++                piece: PAWN,
++                captured: PAWN,
++                flags: BITS.EP_CAPTURE,
++            });
++            const legal = !this._isKingAttacked(us);
++            this._undoMove();
++            if (legal) {
++                return;
++            }
++        }
++        this._hash ^= this._epKey();
++        this._epSquare = EMPTY;
+     }
+     _attacked(color, square, verbose) {
+         const attackers = [];
+@@ -2671,6 +2704,7 @@ class Chess {
+         }
+         this._turn = them;
+         this._hash ^= SIDE_KEY;
++        this._dropIllegalEp();
+     }
+     undo() {
+         const hash = this._hash;

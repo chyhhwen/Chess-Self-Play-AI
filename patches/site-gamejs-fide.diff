@@ -1,0 +1,33 @@
+diff --git a/js/game.js b/js/game.js
+index a38fce4..b713bcf 100644
+--- a/js/game.js
++++ b/js/game.js
+@@ -84,7 +84,7 @@ export class Game {
+   #timeControl;          // { initial, increment }（毫秒），null 是不計時
+   #clocks;               // 雙方最後一次回報的剩餘時間 { w, b }，不計時是 null
+   #chess;
+-  #counts = new Map();   // 局面 hash → 出現次數，用來判斷重複局面（含起始局面）
++  #counts = new Map();   // 局面 key → 出現次數，用來判斷重複局面（含起始局面）
+   #events = [];
+   #moves = [];           // 目前盤面上的棋步（MOVE 事件）；悔棋會退掉
+   #sans = [];
+@@ -325,10 +325,17 @@ export class Game {
+     return true;
+   }
+ 
+-  #repeats() { return this.#counts.get(this.#chess.hash()) ?? 0; }
++  #repeats() { return this.#counts.get(this.#key()) ?? 0; }
++
++  /**
++   * 重複局面的 key（FIDE）：盤面、輪到誰、入堡權、吃過路兵格，也就是 FEN 的前 4 欄。
++   * chess.js 的 fen() 只在真的能合法吃過路兵時才寫那一格（被牽制的兵不算），
++   * 不用 hash()：它只要旁邊有兵就算，不管能不能吃
++   */
++  #key() { return this.#chess.fen().split(' ', 4).join(' '); }
+ 
+   #count() {
+-    const h = this.#chess.hash();
++    const h = this.#key();
+     this.#counts.set(h, (this.#counts.get(h) ?? 0) + 1);
+   }
+ 

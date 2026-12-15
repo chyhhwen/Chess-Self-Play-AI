@@ -1,0 +1,23 @@
+[package]
+name = "chesszero"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+# cdylib：給 Python 載入；rlib：給 cargo test 和 src/bin 用
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Python 綁定只在 maturin 建置時打開（pyproject.toml），cargo test 不需要 Python
+python = ["dep:pyo3", "dep:numpy"]
+
+[dependencies]
+cozy-chess = "0.3.4"
+pyo3 = { version = "0.30", optional = true }
+numpy = { version = "0.30", optional = true }
+
+[profile.test]
+# perft 第 5 層在 debug 模式太慢
+opt-level = 3

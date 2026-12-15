@@ -1,0 +1,26 @@
+/* viewer 自己的版面；棋盤、棋子的樣式來自網站的 css/style.css */
+:root { --board-size: min(calc((100vw - 64px - 280px) / 2), calc((100svh - 140px) / 2), 420px); }
+@media (max-width: 760px) {
+  :root { --board-size: min(calc(100vw - 32px), 420px); }
+}
+
+.viewer-head { display: flex; align-items: baseline; gap: 16px; padding: 12px 16px 0; }
+.viewer-head h1 { margin: 0; font-size: 20px; }
+.conn { color: var(--muted); font-size: 14px; }
+.conn.off { color: var(--danger); }
+
+.viewer { display: flex; flex-wrap: wrap; gap: 24px; padding: 16px; align-items: flex-start; }
+.boards { display: grid; grid-template-columns: repeat(2, var(--board-size)); gap: 16px; }
+@media (max-width: 760px) {
+  .boards { grid-template-columns: var(--board-size); }
+}
+
+.game { display: grid; gap: 6px; }
+.game figcaption { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; color: var(--muted); }
+.game .result { color: var(--fg); font-weight: 600; }
+
+.stats { min-width: 240px; }
+.stats h2 { margin: 0 0 8px; font-size: 16px; }
+.stats dl { display: grid; grid-template-columns: auto auto; gap: 4px 16px; margin: 0; font-size: 14px; }
+.stats dt { color: var(--muted); }
+.stats dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }

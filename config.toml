@@ -1,0 +1,3 @@
+# 你 chess 網站專案的本機路徑（相對於這個檔案所在的資料夾，或絕對路徑）。
+# viewer 從這裡讀棋盤、貓貓棋子；tools/crosscheck.mjs 從這裡讀 js/game.js。
+chess_site = "../chess"
