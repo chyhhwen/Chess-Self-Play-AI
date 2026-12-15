@@ -56,6 +56,36 @@ class ChessZeroTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             chesszero.Game().push("e2e5")
 
+    def test_mates_in_one(self):
+        g = chesszero.Game("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1")
+        self.assertEqual(g.mates_in_one(), ["a1a8"])
+        self.assertEqual(chesszero.Game().mates_in_one(), [])
+
+    def test_pool_round_trip(self):
+        # 網路全部輸出 0：只檢查形狀、資料對得起來
+        pool = chesszero.Pool(slots=4, games=6, sims=4, considered=4, max_plies=60,
+                              players=("net:0", "random"), swap_colors=True, seed=1)
+        batches = 0
+        while not pool.done:
+            x, models = pool.request()
+            self.assertEqual(x.shape, (len(models), chesszero.PLANES, 8, 8))
+            self.assertEqual(x.dtype, np.float32)
+            if len(models):
+                pool.respond(np.zeros((len(models), chesszero.POLICY_SIZE), np.float32),
+                             np.zeros(len(models), np.float32))
+                batches += 1
+        self.assertGreater(batches, 0)
+        results = pool.take_results()
+        self.assertEqual(sorted(r["game"] for r in results), list(range(6)))
+        rec = pool.take_records()
+        n = len(rec["z"])
+        self.assertGreater(n, 0)
+        self.assertEqual(rec["idx"].shape, (n, chesszero.MAX_LEGAL))
+        sums = rec["prob"].sum(1)
+        self.assertTrue(np.allclose(sums, 1.0, atol=1e-4))
+        with self.assertRaises(ValueError):
+            chesszero.Pool(players=("net:0", "nobody"))
+
 
 if __name__ == "__main__":
     unittest.main()

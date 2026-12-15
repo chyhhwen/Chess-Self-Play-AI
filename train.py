@@ -1,0 +1,369 @@
+"""自我對弈 → 訓練 → 存檔 → 評估，一直循環。即時畫面讀 runs/<名稱>/live.json（python viewer/server.py）。
+
+    python train.py --preset 4070 --run main            # 4070 上的設定
+    python train.py --preset cpu --run cpu --minutes 60  # 沒有顯卡時的小設定
+    python train.py --preset kqk --run kqk --minutes 20  # 只練「王＋后 對 單王」，確認流程學得動
+
+每一輪：
+1. 自我對弈：同時下 slots 盤，兩邊都是目前的網路，Gumbel 搜尋 sims 次模擬，湊滿 round_positions 個新局面。
+   棋局跨輪繼續下，不會因為訓練而中斷。
+2. 訓練：從最近的 buffer 個局面隨機抽，新局面平均被抽到 reuse 次。
+   損失 = 策略交叉熵（只算合法步）+ 價值均方誤差。
+   價值目標是這盤的結果再乘 discount^(離結束幾個半回合)，搜尋也用同一個折扣：越快贏分數越高。
+3. 存 latest.pt（網路、最佳化器、計數）。
+4. 每隔 eval_minutes 分鐘評估一次：對亂走、對只算子力、對上一次評估的網路，加一步殺命中率
+   （kqk 設定改成王后殺王的成功率），網路另存成 net_XXXX.pt。
+
+中斷（Ctrl+C）後同一個 --run 再跑一次就從 latest.pt 接著練；buffer 不存檔，接著跑時會先重新下滿一輪。
+數字記在 runs/<名稱>/metrics.jsonl，一行一筆。
+"""
+import argparse
+import json
+import math
+import os
+import random
+import time
+from collections import Counter, deque
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.nn import functional as F
+
+import chesszero
+from evaluate import (KQK_TEST_SEED, MATE1_SEED, kqk_positions, kqk_rate, mate1_positions,
+                      mate1_rate, run_match)
+from net import Infer, Net, load, save
+
+ROOT = Path(__file__).resolve().parent
+MAX_LEGAL = chesszero.MAX_LEGAL
+
+PRESETS = {
+    # RTX 4070：網路 6 個殘差塊 × 64 通道，一次評估 512 盤
+    "4070": dict(blocks=6, channels=64, slots=512, sims=32, considered=16, discount=0.99, max_plies=400, starts="",
+                 buffer=500_000, batch=512, lr=1e-3, weight_decay=1e-4, round_positions=100_000,
+                 reuse=2.0, eval_minutes=30.0, eval_games=100),
+    # 沒有顯卡：雲端 4 核心用這個量過
+    "cpu": dict(blocks=4, channels=48, slots=64, sims=32, considered=16, discount=0.99, max_plies=400, starts="",
+                buffer=200_000, batch=256, lr=1e-3, weight_decay=1e-4, round_positions=20_000,
+                reuse=2.0, eval_minutes=15.0, eval_games=60),
+    # 只練王＋后 對 單王：起始局面換成隨機的 KQK，上限 100 個半回合
+    "kqk": dict(blocks=4, channels=32, slots=64, sims=32, considered=16, discount=0.99, max_plies=100, starts="kqk",
+                buffer=100_000, batch=256, lr=1e-3, weight_decay=1e-4, round_positions=10_000,
+                reuse=2.0, eval_minutes=5.0, eval_games=200),
+}
+KQK_TRAIN_SEED = 7
+LIVE_EVERY = 0.5      # 秒：最多多久寫一次 live.json
+WATCH = 4             # 觀戰畫面顯示幾盤
+CURVE_POINTS = 400    # 曲線最多保留幾個點
+
+
+def write_atomic(path: Path, text: str) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    try:
+        os.replace(tmp, path)
+    except PermissionError:
+        pass   # Windows：viewer 剛好開著舊檔時改名會失敗；這次跳過，下次再寫
+
+
+class Buffer:
+    """最近 cap 個訓練樣本（環狀）。策略目標存 float16 省記憶體"""
+
+    def __init__(self, cap: int):
+        self.cap, self.n, self.pos = cap, 0, 0
+        self.planes = np.zeros((cap, chesszero.PLANES, 8, 8), np.uint8)
+        self.nlegal = np.zeros(cap, np.uint8)
+        self.idx = np.zeros((cap, MAX_LEGAL), np.uint16)
+        self.prob = np.zeros((cap, MAX_LEGAL), np.float16)
+        self.z = np.zeros(cap, np.float32)
+
+    def add(self, rec: dict) -> int:
+        n = len(rec["z"])
+        at = (self.pos + np.arange(n)) % self.cap
+        self.planes[at] = rec["planes"]
+        self.nlegal[at] = rec["nlegal"]
+        self.idx[at] = rec["idx"]
+        self.prob[at] = rec["prob"]
+        self.z[at] = rec["z"]
+        self.pos = (self.pos + n) % self.cap
+        self.n = min(self.cap, self.n + n)
+        return n
+
+    def sample(self, b: int, rng: np.random.Generator):
+        i = rng.integers(0, self.n, b)
+        return self.planes[i], self.nlegal[i], self.idx[i], self.prob[i], self.z[i]
+
+
+def train_step(net, opt, batch, device: str) -> dict:
+    planes, nlegal, idx, prob, z = batch
+    x = torch.from_numpy(planes).to(device).float()
+    x[:, 18] /= 100.0
+    idx = torch.from_numpy(idx.astype(np.int64)).to(device)
+    p = torch.from_numpy(prob).to(device).float()
+    z = torch.from_numpy(z).to(device)
+    mask = torch.arange(MAX_LEGAL, device=device)[None, :] < torch.from_numpy(nlegal).to(device)[:, None]
+    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.startswith("cuda")):
+        logits, v = net(x)
+    g = logits.float().gather(1, idx).masked_fill(~mask, -math.inf)
+    logp = F.log_softmax(g, 1).masked_fill(~mask, 0.0)
+    ce = -(p * logp).sum(1).mean()
+    ent = -(p * torch.log(p.clamp_min(1e-12))).sum(1).mean()
+    vloss = F.mse_loss(v.float(), z)
+    loss = ce + vloss
+    opt.zero_grad(set_to_none=True)
+    loss.backward()
+    opt.step()
+    return {"policy": ce.item(), "kl": (ce - ent).item(), "value": vloss.item()}
+
+
+class Live:
+    """寫 live.json 給觀戰畫面。記下花了多少時間，確認沒有拖慢訓練"""
+
+    def __init__(self, path: Path, run: str):
+        self.path, self.run = path, run
+        self.last = 0.0
+        self.spent = 0.0
+        self.recent = deque(maxlen=1000)   # 最近 1000 盤自我對弈的結果
+        self.curves = {"loss": [], "eval": [], "speed": []}
+        self.stats = {}
+        self.phase = "selfplay"
+
+    def maybe_write(self, pool, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now - self.last < LIVE_EVERY:
+            return
+        t0 = time.perf_counter()
+        boards = [s for s in (pool.snapshot(i) for i in range(WATCH)) if s is not None]
+        games = len(self.recent)
+        data = {
+            "run": self.run,
+            "time": time.time(),
+            "phase": self.phase,
+            "boards": boards,
+            "stats": {
+                **self.stats,
+                "recent_games": games,
+                "avg_plies": sum(r["plies"] for r in self.recent) / games if games else None,
+                "reasons": Counter(r["reason"] for r in self.recent),
+                "winners": Counter(r["winner"] or "draw" for r in self.recent),
+            },
+            "curves": {k: v[-CURVE_POINTS:] for k, v in self.curves.items()},
+        }
+        write_atomic(self.path, json.dumps(data, ensure_ascii=False))
+        self.last = now
+        self.spent += time.perf_counter() - t0
+
+
+def read_metrics(path: Path, live: Live) -> None:
+    """接著跑時，把之前的曲線讀回來"""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        m = json.loads(line)
+        if m["type"] == "train":
+            live.curves["loss"].append([m["step"], m["kl"], m["value"]])
+            live.curves["speed"].append([m["hours"], m["games_per_hour"]])
+        elif m["type"] == "eval":
+            live.curves["eval"].append(m)
+
+
+def evaluate(cfg: dict, net: Net, prev_path: Path | None, device: str, state: dict, tests: dict) -> dict:
+    net.eval()
+    out = {"type": "eval", "step": state["step"], "hours": state["hours"], "games": state["games"]}
+    sims = cfg["sims"]
+    if cfg["starts"] == "kqk":
+        out["kqk"] = kqk_rate(net, device, tests["kqk"], sims)
+        return out
+    out["mate1"] = mate1_rate(net, device, tests["mate1"])
+    n = cfg["eval_games"]
+    out["vs_random"] = run_match([net], device, ("net:0", "random"), n, sims, seed=state["evals"])["score"]
+    out["vs_material"] = run_match([net], device, ("net:0", "material:1"), n, sims, seed=state["evals"])["score"]
+    if prev_path is not None:
+        prev, _ = load(prev_path, device)
+        out["vs_prev"] = run_match([net, prev], device, ("net:0", "net:1"), n, sims, seed=state["evals"])["score"]
+    return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="自我對弈訓練")
+    ap.add_argument("--preset", choices=PRESETS, default="4070")
+    ap.add_argument("--run", default=None, help="寫到 runs/<名稱>/，預設跟 preset 同名")
+    ap.add_argument("--minutes", type=float, default=0, help="跑多久就停（0 = 一直跑，Ctrl+C 停）")
+    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--seed", type=int, default=0)
+    for k, v in PRESETS["4070"].items():   # 每個設定都可以從命令列改，例如 --sims 64
+        ap.add_argument(f"--{k.replace('_', '-')}", type=type(v), default=None)
+    args = ap.parse_args()
+
+    cfg = dict(PRESETS[args.preset])
+    for k in cfg:
+        v = getattr(args, k)
+        if v is not None:
+            cfg[k] = v
+    run = args.run or args.preset
+    run_dir = ROOT / "runs" / run
+    run_dir.mkdir(parents=True, exist_ok=True)
+    device = args.device
+    if device.startswith("cuda"):
+        torch.backends.cudnn.benchmark = True
+    torch.manual_seed(args.seed)
+    rng = np.random.default_rng(args.seed)
+
+    latest = run_dir / "latest.pt"
+    state = {"step": 0, "games": 0, "positions": 0, "rounds": 0, "evals": 0, "hours": 0.0,
+             "last_eval": None, "prev": None}
+    if latest.exists():
+        net, ck = load(latest, device)
+        if (net.blocks, net.channels) != (cfg["blocks"], cfg["channels"]):
+            raise SystemExit(f"{latest} 是 {net.blocks}×{net.channels} 的網路，跟設定不同；換一個 --run")
+        opt = torch.optim.AdamW(net.parameters(), lr=cfg["lr"], weight_decay=cfg["weight_decay"])
+        opt.load_state_dict(ck["opt"])
+        state.update(ck["state"])
+        print(f"從 {latest.relative_to(ROOT)} 接著練：第 {state['step']} 步、{state['games']} 盤")
+    else:
+        net = Net(cfg["blocks"], cfg["channels"]).to(device)
+        opt = torch.optim.AdamW(net.parameters(), lr=cfg["lr"], weight_decay=cfg["weight_decay"])
+    (run_dir / "config.json").write_text(json.dumps({**cfg, "device": device}, ensure_ascii=False, indent=1))
+
+    params = sum(p.numel() for p in net.parameters())
+    print(f"網路 {cfg['blocks']}×{cfg['channels']}（{params:,} 個參數），{device}，設定 {args.preset}")
+
+    tests = {}
+    if cfg["starts"] == "kqk":
+        starts = kqk_positions(2000, KQK_TRAIN_SEED, False, cfg["max_plies"])
+        tests["kqk"] = kqk_positions(200, KQK_TEST_SEED, True)
+    else:
+        starts = []
+        tests["mate1"] = mate1_positions(1000, MATE1_SEED)
+
+    pool = chesszero.Pool(slots=cfg["slots"], games=0, sims=cfg["sims"], considered=cfg["considered"],
+                          gumbel_scale=1.0, discount=cfg["discount"], max_plies=cfg["max_plies"],
+                          random_plies=0, record=True,
+                          players=("net:0", "net:0"), starts=starts, seed=args.seed * 100_003 + state["rounds"])
+    infer = Infer([net], device)
+    buf = Buffer(cfg["buffer"])
+    live = Live(run_dir / "live.json", run)
+    metrics_path = run_dir / "metrics.jsonl"
+    read_metrics(metrics_path, live)
+
+    def log(m: dict) -> None:
+        with metrics_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(m, ensure_ascii=False) + "\n")
+
+    t_start = time.monotonic()
+    hours0 = state["hours"]
+    games_session = 0
+    deadline = t_start + args.minutes * 60 if args.minutes else None
+
+    def hours() -> float:
+        return hours0 + (time.monotonic() - t_start) / 3600
+
+    def update_stats() -> None:
+        h = (time.monotonic() - t_start) / 3600
+        live.stats.update({
+            "games": state["games"], "positions": state["positions"], "step": state["step"],
+            "buffer": buf.n, "hours": round(hours(), 3),
+            "games_per_hour": games_session / h if h > 0 else None,
+            "params": params, "net": f"{cfg['blocks']}x{cfg['channels']}", "sims": cfg["sims"],
+            "device": device,
+        })
+
+    def do_eval() -> None:
+        live.phase = "eval"
+        live.maybe_write(pool, force=True)
+        ev0 = time.monotonic()
+        prev = run_dir / state["prev"] if state["prev"] else None
+        e = evaluate(cfg, net, prev, device, state, tests)
+        e["eval_sec"] = round(time.monotonic() - ev0, 1)
+        name = f"net_{state['evals']:04d}.pt"
+        save(run_dir / name, net, state=state, cfg=cfg)
+        state["evals"] += 1
+        state["prev"] = name
+        state["last_eval"] = state["hours"] = hours()
+        save(latest, net, opt=opt.state_dict(), state=state, cfg=cfg)
+        log(e)
+        live.curves["eval"].append(e)
+        print(f"評估（第 {e['step']} 步）：" + "、".join(f"{k} {v:.1%}" for k, v in e.items()
+                                  if k in ("mate1", "kqk", "vs_random", "vs_material", "vs_prev"))
+              + f"（{e['eval_sec']:.0f} 秒）", flush=True)
+
+    try:
+        if state["last_eval"] is None:
+            do_eval()   # 還沒訓練的網路也量一次，曲線從這裡開始
+        while True:
+            # 1. 自我對弈
+            live.phase = "selfplay"
+            net.eval()
+            new = 0
+            sp0 = time.monotonic()
+            evals0 = pool.evals
+            last_take = 0.0
+            while new < cfg["round_positions"]:
+                x, models = pool.request()
+                if len(models):
+                    pool.respond(*infer(x, models))
+                now = time.monotonic()
+                if now - last_take >= 0.25:
+                    last_take = now
+                    new += buf.add(pool.take_records())
+                    for r in pool.take_results():
+                        live.recent.append(r)
+                        state["games"] += 1
+                        games_session += 1
+                    update_stats()
+                    live.maybe_write(pool)
+            sp_secs = time.monotonic() - sp0
+            state["positions"] += new
+            if buf.n < cfg["batch"] * 4:
+                continue
+
+            # 2. 訓練
+            live.phase = "train"
+            live.maybe_write(pool, force=True)
+            net.train()
+            steps = max(1, round(new * cfg["reuse"] / cfg["batch"]))
+            tr0 = time.monotonic()
+            sums = Counter()
+            for _ in range(steps):
+                for k, v in train_step(net, opt, buf.sample(cfg["batch"], rng), device).items():
+                    sums[k] += v
+            tr_secs = time.monotonic() - tr0
+            state["step"] += steps
+            state["rounds"] += 1
+            state["hours"] = hours()
+            avg = {k: v / steps for k, v in sums.items()}
+            h = (time.monotonic() - t_start) / 3600
+            m = {"type": "train", "round": state["rounds"], "step": state["step"], "games": state["games"],
+                 "positions": state["positions"], "hours": round(state["hours"], 4),
+                 **{k: round(v, 4) for k, v in avg.items()},
+                 "games_per_hour": round(games_session / h), "evals_per_sec": round((pool.evals - evals0) / sp_secs),
+                 "selfplay_sec": round(sp_secs, 1), "train_sec": round(tr_secs, 1),
+                 "live_share": round(live.spent / (time.monotonic() - t_start), 5)}
+            log(m)
+            live.curves["loss"].append([state["step"], m["kl"], m["value"]])
+            live.curves["speed"].append([m["hours"], m["games_per_hour"]])
+            print(f"第 {state['rounds']} 輪：{state['games']} 盤、第 {state['step']} 步，"
+                  f"策略 KL {m['kl']:.3f}、價值 {m['value']:.3f}，每小時 {m['games_per_hour']} 盤，"
+                  f"自我對弈 {sp_secs:.0f} 秒、訓練 {tr_secs:.0f} 秒，畫面寫檔佔 {m['live_share']:.2%}", flush=True)
+
+            # 3. 存檔
+            net.eval()
+            save(latest, net, opt=opt.state_dict(), state=state, cfg=cfg)
+
+            # 4. 評估
+            if state["hours"] - state["last_eval"] >= cfg["eval_minutes"] / 60:
+                do_eval()
+            update_stats()
+            live.maybe_write(pool, force=True)
+            if deadline and time.monotonic() >= deadline:
+                break
+    except KeyboardInterrupt:
+        print("中斷：存檔")
+        state["hours"] = hours()
+        net.eval()
+        save(latest, net, opt=opt.state_dict(), state=state, cfg=cfg)
+
+
+if __name__ == "__main__":
+    main()

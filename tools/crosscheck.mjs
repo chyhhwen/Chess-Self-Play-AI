@@ -1,4 +1,4 @@
-// 交叉檢查：用 chess 網站的 js/game.js 重播 randgames 匯出的對局，每一步都跟 Rust 比（規劃文件第 6 節）。
+// 交叉檢查：用 chess 網站的 js/game.js 重播 randgames 匯出的對局，每一步都跟 Rust 比。
 //
 //   node tools/crosscheck.mjs tools/out/games.jsonl [--site ../chess] [--jobs 4]
 //

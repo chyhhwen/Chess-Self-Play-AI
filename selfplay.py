@@ -3,7 +3,7 @@
     python selfplay.py                      # runs/random/，每步停 0.15 秒，看得清楚
     python selfplay.py --delay 0 --games 2000   # 全速下 2000 盤，量速度
 
-live.json（規劃文件第 7 節）：先寫暫存檔再改名，讀的人不會讀到一半；最多每 0.2 秒寫一次。
+live.json：先寫暫存檔再改名，讀的人不會讀到一半；最多每 0.2 秒寫一次。
 """
 import argparse
 import json

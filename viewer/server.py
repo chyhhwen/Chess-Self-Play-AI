@@ -1,4 +1,4 @@
-"""即時畫面：只讀 runs/<名稱>/live.json，用 Server-Sent Events 推給瀏覽器（規劃文件第 7 節）。
+"""即時畫面：只讀 runs/<名稱>/live.json，用 Server-Sent Events 推給瀏覽器。
 
     python viewer/server.py                 # 看 runs/ 底下最近更新的那個
     python viewer/server.py --run random --port 8080
@@ -113,7 +113,7 @@ def main() -> None:
         sys.exit(f"找不到 {site / 'js' / 'board.js'}：config.toml 的 chess_site 要指到 chess 網站專案")
     run = ROOT / "runs" / args.run if args.run else latest_run()
     if run is None:
-        sys.exit("runs/ 底下還沒有任何 live.json：先跑 python selfplay.py")
+        sys.exit("runs/ 底下還沒有任何 live.json：先跑 python train.py 或 python selfplay.py")
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(site, run / "live.json"))
     server.daemon_threads = True
     print(f"看 {run.relative_to(ROOT)}，網站檔案來自 {site}")

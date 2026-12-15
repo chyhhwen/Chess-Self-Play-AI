@@ -1,4 +1,4 @@
-//! perft：從一個局面窮舉 N 層的合法走法數，跟公認的數字比（規劃文件第 6 節第一層）。
+//! perft：從一個局面窮舉 N 層的合法走法數，跟公認的數字比。
 //! 局面和數字取自 cozy-chess 自己的測試（src/board/movegen/tests.rs），
 //! 也就是 chessprogramming wiki「Perft Results」那幾個標準局面：涵蓋入堡、吃過路兵、升變。
 

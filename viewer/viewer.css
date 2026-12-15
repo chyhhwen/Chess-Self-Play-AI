@@ -1,5 +1,5 @@
 /* viewer 自己的版面；棋盤、棋子的樣式來自網站的 css/style.css */
-:root { --board-size: min(calc((100vw - 64px - 280px) / 2), calc((100svh - 140px) / 2), 420px); }
+:root { --board-size: min(calc((100vw - 64px - 340px) / 2), calc((100svh - 400px) / 2), 400px); }
 @media (max-width: 760px) {
   :root { --board-size: min(calc(100vw - 32px), 420px); }
 }
@@ -19,8 +19,34 @@
 .game figcaption { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; color: var(--muted); }
 .game .result { color: var(--fg); font-weight: 600; }
 
-.stats { min-width: 240px; }
+.stats { min-width: 240px; max-width: 320px; }
 .stats h2 { margin: 0 0 8px; font-size: 16px; }
 .stats dl { display: grid; grid-template-columns: auto auto; gap: 4px 16px; margin: 0; font-size: 14px; }
 .stats dt { color: var(--muted); }
 .stats dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* 評估條：白色部分越長對白方越好 */
+.evalbar { position: relative; height: 16px; background: #3a3844; border-radius: 3px; overflow: hidden; }
+.evalbar-white { height: 100%; background: #f4f1ea; transition: width 0.2s; }
+.evalbar-text { position: absolute; inset: 0; font-size: 11px; line-height: 16px; text-align: center;
+  color: #888; mix-blend-mode: difference; }
+
+/* 候選步 */
+.cands { list-style: none; margin: 0; padding: 0; font-size: 13px; display: grid; gap: 2px; }
+.cands li { display: grid; grid-template-columns: 48px 1fr 36px 44px 44px; gap: 6px; align-items: center; }
+.cands .cands-head { display: block; color: var(--muted); }
+.cands .played { font-weight: 600; }
+.cands .uci { font-family: ui-monospace, monospace; }
+.cands .pbar { height: 8px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.cands .pbar span { display: block; height: 100%; background: var(--accent); }
+.cands .num { text-align: right; font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+
+/* 曲線 */
+.chart { margin-top: 16px; }
+.chart h3 { margin: 0 0 4px; font-size: 14px; }
+.chart svg { width: 100%; height: auto; display: block; }
+.chart svg text { font-size: 10px; fill: var(--muted); }
+.chart svg .axis { stroke: var(--line); }
+.chart .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
+.chart .legend i { display: inline-block; width: 10px; height: 3px; margin-right: 4px; vertical-align: middle; }
