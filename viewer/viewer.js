@@ -7,7 +7,7 @@ import { Chess } from '/site/vendor/chess.js';
 
 const REASONS = {
   checkmate: '將死', stalemate: '逼和', insufficient: '子力不足',
-  threefold: '三次重複', fifty: '50 回合', truncated: '截斷',
+  threefold: '三次重複', fifty: '50 回合', truncated: '截斷', resign: '認輸',
 };
 const WINNERS = { w: '白勝', b: '黑勝', draw: '和棋' };
 const PHASES = { selfplay: '自我對弈中', train: '訓練中', eval: '評估中' };
@@ -104,6 +104,10 @@ function showStats(live) {
   if (live.phase) rows.push(['現在', PHASES[live.phase] ?? live.phase]);
   if (s.net) rows.push(['網路', `${s.net}，${s.params.toLocaleString()} 個參數，${s.device}`]);
   if (s.sims) rows.push(['每步模擬', `${s.sims} 次`]);
+  if (s.resign != null) {
+    const [fp, n] = s.resign_fp ?? [null, 0];
+    rows.push(['認輸門檻', `${s.resign}，誤判 ${fp == null ? '–' : `${(fp * 100).toFixed(1)}%`}（${n} 盤）`]);
+  }
   if (s.step != null) rows.push(['訓練步數', s.step.toLocaleString()]);
   if (s.positions != null) rows.push(['累計局面', s.positions.toLocaleString()]);
   if (s.buffer != null) rows.push(['訓練資料', `${s.buffer.toLocaleString()} 個局面`]);
@@ -170,7 +174,12 @@ function showCurves(c) {
       { name: '對上一版', color: color('--muted'), points: pick('vs_prev') },
       { name: '一步殺', color: color('--ok'), points: pick('mate1') },
       { name: '王后殺王', color: color('--ok'), points: pick('kqk') },
+      { name: '城堡殺王', color: color('--muted'), points: pick('krk') },
     ], { yMin: 0, yMax: 1, percent: true, xName: '小時' }),
+    lineChart('Elo', [
+      { name: '累計（對上一版）', color: color('--accent'), points: pick('elo') },
+      { name: '對只算子力', color: color('--danger'), points: pick('elo_material') },
+    ], { digits: 0, xName: '小時' }),
     lineChart('損失', [
       { name: '策略 KL', color: color('--accent'), points: (c.loss ?? []).map(p => [p[0], p[1]]) },
       { name: '價值', color: color('--danger'), points: (c.loss ?? []).map(p => [p[0], p[2]]) },

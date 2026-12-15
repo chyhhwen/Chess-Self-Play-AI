@@ -86,6 +86,25 @@ class ChessZeroTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             chesszero.Pool(players=("net:0", "nobody"))
 
+    def test_pool_resign(self):
+        # 網路全部輸出 0：價值約 0，門檻 0.5 → 第一次走就認輸；不准認輸的棋局照常下完
+        pool = chesszero.Pool(slots=8, games=40, sims=4, considered=4, max_plies=60,
+                              players=("net:0", "random"), swap_colors=True, seed=2,
+                              resign=0.5, resign_check=0.25)
+        while not pool.done:
+            x, m = pool.request()
+            if len(m):
+                pool.respond(np.zeros((len(m), chesszero.POLICY_SIZE), np.float32), np.zeros(len(m), np.float32))
+        results = pool.take_results()
+        self.assertEqual(len(results), 40)
+        checks = [r for r in results if r["resign_off"]]
+        self.assertTrue(0 < len(checks) < 40)
+        for r in results:
+            net = 0 if r["white"] == "net:0" else 1
+            self.assertIsNotNone(r["min_value"][net])
+            self.assertIsNone(r["min_value"][1 - net])
+            self.assertEqual(r["reason"] == "resign", not r["resign_off"])
+
 
 if __name__ == "__main__":
     unittest.main()

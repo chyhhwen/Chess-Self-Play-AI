@@ -216,6 +216,8 @@ fn pool_cfg(players: [Player; 2]) -> PoolConfig {
         swap_colors: true,
         starts: vec![],
         seed: 5,
+        resign: None,
+        resign_check: 0.0,
     }
 }
 
@@ -300,4 +302,45 @@ fn pool_is_reproducible_and_pairs_openings() {
         assert_eq!(r.start, partner.start);
         assert_eq!(r.white, partner.black);
     }
+}
+
+#[test]
+fn pool_resigns_and_keeps_check_games() {
+    // 全 0 的網路：搜尋價值約 0，門檻 0.5 → 網路第一次走就認輸；抽到量誤判率的棋局照常下完
+    let mut cfg = pool_cfg([Player::Net(0), Player::Random]);
+    cfg.games = 64;
+    cfg.slots = 16;
+    let mut off = Pool::new(cfg.clone()).unwrap();
+    drive(&mut off);
+    let base = off.take_results();
+    assert!(base.iter().all(|r| r.resign_off && r.reason != "resign"));
+
+    cfg.resign = Some(0.5);
+    cfg.resign_check = 0.25;
+    let mut pool = Pool::new(cfg).unwrap();
+    drive(&mut pool);
+    let results = pool.take_results();
+    assert_eq!(results.len(), 64);
+    let checks: Vec<_> = results.iter().filter(|r| r.resign_off).collect();
+    assert!((8..=24).contains(&checks.len()), "抽到 {} 盤不准認輸", checks.len());
+    for r in &results {
+        let net_white = r.white == Player::Net(0);
+        let net = if net_white { 0 } else { 1 };
+        assert!(r.min_value[net].is_some() && r.min_value[1 - net].is_none(), "只記網路那方");
+        if r.resign_off {
+            // 跟沒開認輸時同一盤下得一模一樣
+            let b = base.iter().find(|b| b.game == r.game).unwrap();
+            assert_eq!((r.plies, r.winner, r.reason), (b.plies, b.winner, b.reason));
+            assert!(r.min_value[net].unwrap() < 0.5);
+        } else {
+            assert_eq!(r.reason, "resign");
+            assert_eq!(r.plies, if net_white { 0 } else { 1 }, "網路第一次走就認輸");
+            let winner = if net_white { cozy_chess::Color::Black } else { cozy_chess::Color::White };
+            assert_eq!(r.winner, Some(winner));
+        }
+    }
+    // 認輸那一步的樣本：結果 -1，離結束 0 個半回合
+    let records = pool.take_records();
+    let resigned = results.iter().filter(|r| !r.resign_off).count();
+    assert_eq!(records.iter().filter(|r| r.z == -1.0).count(), resigned);
 }

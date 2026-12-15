@@ -52,5 +52,34 @@ class NetTest(unittest.TestCase):
         self.assertLess(last["policy"], first["policy"])
 
 
+@unittest.skipIf(torch is None, "沒有裝 PyTorch")
+class EvalHelpersTest(unittest.TestCase):
+    def test_elo_diff(self):
+        from evaluate import elo_diff
+        self.assertAlmostEqual(elo_diff(0.5, 100)[0], 0.0)
+        self.assertAlmostEqual(elo_diff(0.75, 100)[0], 400 * np.log10(3), places=6)
+        self.assertLess(elo_diff(0.0, 100)[0], -800)   # 0 分當成 0.5 / 100
+        self.assertGreater(elo_diff(0.5, 100)[1], elo_diff(0.5, 400)[1])   # 盤數多，範圍小
+
+    def test_rook_positions(self):
+        from evaluate import lone_king_positions
+        fens = lone_king_positions(50, 1, True, piece="R")
+        self.assertEqual(len(set(fens)), 50)
+        for f in fens:
+            g = chesszero.Game(f)
+            self.assertFalse(g.is_over)
+            self.assertEqual(g.turn, "w")
+            self.assertEqual(sorted(c for c in f.split()[0] if c.isalpha()), ["K", "R", "k"])
+
+    def test_resign_fp(self):
+        from train import resign_fp
+        checks = [{"min_value": (-0.95, 0.2), "winner": "b"},    # 白低於門檻、白輸：判對
+                  {"min_value": (-0.95, -0.99), "winner": None},  # 兩邊都低、和棋：兩次誤判
+                  {"min_value": (0.1, None), "winner": "w"}]
+        self.assertEqual(resign_fp(checks, -0.9), (2 / 3, 3))
+        self.assertEqual(resign_fp(checks, -0.98), (1.0, 1))
+        self.assertEqual(resign_fp(checks, -0.999), (None, 0))
+
+
 if __name__ == "__main__":
     unittest.main()

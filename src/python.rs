@@ -126,9 +126,11 @@ fn result_dict<'py>(py: Python<'py>, r: &GameResult) -> PyResult<Bound<'py, PyDi
     d.set_item("white", r.white.name())?;
     d.set_item("black", r.black.name())?;
     d.set_item("winner", r.winner.map(color_char))?;
-    d.set_item("reason", r.reason.as_str())?;
+    d.set_item("reason", r.reason)?;
     d.set_item("plies", r.plies)?;
     d.set_item("start", r.start)?;
+    d.set_item("resign_off", r.resign_off)?;
+    d.set_item("min_value", (r.min_value[0], r.min_value[1]))?;
     Ok(d)
 }
 
@@ -138,11 +140,14 @@ impl PyPool {
     /// swap_colors：同一個開頭下兩盤，第二盤 A、B 換顏色
     /// discount：每一步的價值折扣（搜尋和訓練目標 z 都用），1.0 = 不折扣
     /// mate_check：先查一步殺，有就直接走
+    /// resign：認輸門檻，網路搜尋後的價值低於這個就認輸；None = 不認輸（評估一律不認輸）
+    /// resign_check：不准認輸、下完量誤判率的棋局比例
     #[new]
     #[pyo3(signature = (slots = 64, games = 0, sims = 32, considered = 16, gumbel_scale = 1.0,
                         max_plies = MAX_PLIES, random_plies = 0, record = true,
                         players = ("net:0".to_string(), "net:0".to_string()), swap_colors = false,
-                        starts = Vec::new(), seed = 0, discount = 0.99, mate_check = true))]
+                        starts = Vec::new(), seed = 0, discount = 0.99, mate_check = true,
+                        resign = None, resign_check = 0.1))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         slots: usize,
@@ -159,6 +164,8 @@ impl PyPool {
         seed: u64,
         discount: f32,
         mate_check: bool,
+        resign: Option<f32>,
+        resign_check: f32,
     ) -> PyResult<Self> {
         let p = |s: &str| Player::parse(s).map_err(PyValueError::new_err);
         let cfg = PoolConfig {
@@ -172,6 +179,8 @@ impl PyPool {
             swap_colors,
             starts,
             seed,
+            resign,
+            resign_check,
         };
         Pool::new(cfg).map(PyPool).map_err(PyValueError::new_err)
     }
@@ -237,7 +246,8 @@ impl PyPool {
         Ok(d)
     }
 
-    /// 拿走累積的對局結果：list of dict（game、white、black、winner、reason、plies、start）
+    /// 拿走累積的對局結果：list of dict（game、white、black、winner、reason、plies、start、
+    /// resign_off、min_value = (白, 黑) 網路搜尋價值的最低點）
     fn take_results<'py>(&mut self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
         self.0.take_results().iter().map(|r| result_dict(py, r)).collect()
     }

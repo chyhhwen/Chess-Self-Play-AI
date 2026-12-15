@@ -6,6 +6,10 @@
 //! 每盤棋的兩邊各是一個 Player：網路（帶編號，評估「新版對舊版」時兩個網路分開算）、亂走、只算子力。
 //! 自我對弈兩邊都是 net:0，而且記錄訓練資料；評估時不記錄、Gumbel 雜訊關掉，
 //! 開頭先亂走幾步讓每盤不一樣，同一個開頭兩邊顏色各下一次。
+//!
+//! 認輸（只有網路會認輸）：輪到網路走、搜尋後的價值低於 `resign` 就認輸，對方贏。
+//! 每盤開始時抽籤，`resign_check` 比例的棋局不准認輸、一直下完，用來量「認輸了但其實不會輸」的比例
+//! （誤判率）：這些棋局記下每一方搜尋價值的最低點，Python 那邊拿任何門檻都能事後算誤判率。
 
 use cozy_chess::{Color, Move};
 
@@ -13,7 +17,7 @@ use crate::baseline::{material_move, random_move};
 use crate::encode::{encode_into, ENCODED_SIZE};
 use crate::mcts::{Search, SearchConfig, SearchResult};
 use crate::rng::Rng;
-use crate::rules::{to_uci, Game, Reason};
+use crate::rules::{to_uci, Game};
 
 /// 一個局面最多 218 種合法走法；訓練資料的策略目標補齊到這個長度
 pub const MAX_LEGAL: usize = 218;
@@ -70,6 +74,10 @@ pub struct PoolConfig {
     /// 起始局面（FEN），依序輪流用；空的 = 標準開局
     pub starts: Vec<String>,
     pub seed: u64,
+    /// 認輸門檻：網路搜尋後的價值（從自己看）低於這個就認輸；None = 不認輸
+    pub resign: Option<f32>,
+    /// 不准認輸的棋局比例（量誤判率用），0..1
+    pub resign_check: f32,
 }
 
 /// 一個訓練樣本
@@ -93,10 +101,15 @@ pub struct GameResult {
     pub white: Player,
     pub black: Player,
     pub winner: Option<Color>,
-    pub reason: Reason,
+    /// Reason::as_str() 的名稱，或 "resign"（認輸）
+    pub reason: &'static str,
     pub plies: usize,
     /// 用了 starts 的第幾個
     pub start: usize,
+    /// 這盤不准認輸（抽到量誤判率，或沒開認輸）
+    pub resign_off: bool,
+    /// 白、黑網路搜尋價值的最低點（從那方看）；那方不是網路或沒走過就是 None
+    pub min_value: [Option<f32>; 2],
 }
 
 /// 網路最近一次搜尋的摘要，給觀戰畫面
@@ -125,6 +138,10 @@ pub struct Slot {
     search: Option<Search>,
     /// (樣本, 輪到誰走, 第幾個半回合)
     samples: Vec<(Record, Color, usize)>,
+    resign_off: bool,
+    /// 認輸的那方
+    resigned: Option<Color>,
+    min_value: [Option<f32>; 2],
 }
 
 enum Step {
@@ -146,7 +163,7 @@ impl Slot {
     /// 一直走到要網路評估、或棋局結束為止
     fn advance(&mut self, cfg: &PoolConfig) -> Step {
         loop {
-            if self.game.is_over() {
+            if self.game.is_over() || self.resigned.is_some() {
                 return Step::Over;
             }
             if self.game.ply() < cfg.random_plies {
@@ -174,10 +191,17 @@ impl Slot {
                     }
                     let r = s.result();
                     self.search = None;
+                    let turn = self.game.turn();
                     if cfg.record {
-                        self.samples.push((make_record(&self.game, &r), self.game.turn(), self.game.ply()));
+                        self.samples.push((make_record(&self.game, &r), turn, self.game.ply()));
                     }
                     self.info = Some(move_info(&self.game, &r));
+                    let low = &mut self.min_value[if turn == Color::White { 0 } else { 1 }];
+                    *low = Some(low.map_or(r.value, |v| v.min(r.value)));
+                    if cfg.resign.is_some_and(|t| r.value < t) && !self.resign_off {
+                        self.resigned = Some(turn);
+                        return Step::Over;
+                    }
                     self.play(r.moves[r.best]);
                 }
             }
@@ -218,6 +242,9 @@ fn move_info(game: &Game, r: &SearchResult) -> MoveInfo {
         played: to_uci(board, r.moves[r.best]),
     }
 }
+
+/// 抽「這盤准不准認輸」用的亂數跟對局的亂數分開，開不開認輸都不影響棋步
+const RESIGN_SALT: u64 = 0x7265_7369_676e;
 
 /// splitmix64：從種子和編號算出另一個種子
 fn mix(seed: u64, k: u64) -> u64 {
@@ -292,17 +319,29 @@ impl Pool {
             opening_rng: Rng::new(mix(self.cfg.seed, 2 * pair as u64)),
             search: None,
             samples: Vec::new(),
+            resign_off: self.cfg.resign.is_none() || {
+                let u = (Rng::new(mix(self.cfg.seed ^ RESIGN_SALT, k as u64)).next_u64() >> 40) as f32;
+                u / ((1u64 << 24) as f32) < self.cfg.resign_check
+            },
+            resigned: None,
+            min_value: [None, None],
         })
     }
 
     fn finish(&mut self, i: usize) {
         let slot = self.slots[i].take().unwrap();
-        let o = slot.game.outcome().unwrap();
+        let (winner, reason) = match slot.resigned {
+            Some(loser) => (Some(!loser), "resign"),
+            None => {
+                let o = slot.game.outcome().unwrap();
+                (o.winner, o.reason.as_str())
+            }
+        };
         self.moves += slot.game.ply() as u64;
         let end = slot.game.ply();
         let discount = self.cfg.search.discount;
         for (mut rec, color, ply) in slot.samples {
-            let sign = match o.winner {
+            let sign = match winner {
                 None => 0.0,
                 Some(c) if c == color => 1.0,
                 Some(_) => -1.0,
@@ -314,10 +353,12 @@ impl Pool {
             game: slot.game_no,
             white: slot.white,
             black: slot.black,
-            winner: o.winner,
-            reason: o.reason,
+            winner,
+            reason,
             plies: slot.game.ply(),
             start: slot.start,
+            resign_off: slot.resign_off,
+            min_value: slot.min_value,
         };
         self.prev[i] = Some(res.clone());
         self.results.push(res);

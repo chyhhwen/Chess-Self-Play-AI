@@ -1,18 +1,24 @@
 """自我對弈 → 訓練 → 存檔 → 評估，一直循環。即時畫面讀 runs/<名稱>/live.json（python viewer/server.py）。
 
-    python train.py --preset 4070 --run main            # 4070 上的設定
+    python train.py --preset 4070 --run main            # 4070 上的設定（10×128、會認輸）
+    python train.py --preset 4070-6x64 --run small      # 階段 1 的 4070 設定（6×64、不認輸），對照用
     python train.py --preset cpu --run cpu --minutes 60  # 沒有顯卡時的小設定
     python train.py --preset kqk --run kqk --minutes 20  # 只練「王＋后 對 單王」，確認流程學得動
 
 每一輪：
 1. 自我對弈：同時下 slots 盤，兩邊都是目前的網路，Gumbel 搜尋 sims 次模擬，湊滿 round_positions 個新局面。
    棋局跨輪繼續下，不會因為訓練而中斷。
+   認輸：網路搜尋後的價值低於 resign 就認輸（-1 = 不認輸）。resign_check 比例的棋局抽籤不准認輸、下完，
+   用來量誤判率：這些棋局裡價值曾經低於門檻、最後卻沒輸的比例。每輪印出幾個門檻各自的誤判率，
+   誤判率高過 5% 就把 resign 調低（例如 -0.9 → -0.95）。
 2. 訓練：從最近的 buffer 個局面隨機抽，新局面平均被抽到 reuse 次。
    損失 = 策略交叉熵（只算合法步）+ 價值均方誤差。
    價值目標是這盤的結果再乘 discount^(離結束幾個半回合)，搜尋也用同一個折扣：越快贏分數越高。
 3. 存 latest.pt（網路、最佳化器、計數）。
-4. 每隔 eval_minutes 分鐘評估一次：對亂走、對只算子力、對上一次評估的網路，加一步殺命中率
+4. 每隔 eval_minutes 分鐘評估一次：對亂走、對只算子力、對上一次評估的網路，加一步殺命中率、城堡殺王
    （kqk 設定改成王后殺王的成功率），網路另存成 net_XXXX.pt。
+   Elo：第一次評估當 0，之後每次加上「對上一版」得分換算的 Elo 差，累加成曲線；
+   另外記「對只算子力」換算的 Elo 差，這把尺不會變，可以跨 run 比。
 
 中斷（Ctrl+C）後同一個 --run 再跑一次就從 latest.pt 接著練；buffer 不存檔，接著跑時會先重新下滿一輪。
 數字記在 runs/<名稱>/metrics.jsonl，一行一筆。
@@ -31,27 +37,35 @@ import torch
 from torch.nn import functional as F
 
 import chesszero
-from evaluate import (KQK_TEST_SEED, MATE1_SEED, kqk_positions, kqk_rate, mate1_positions,
-                      mate1_rate, run_match)
+from evaluate import (KQK_TEST_SEED, KRK_TEST_SEED, MATE1_SEED, elo_diff, lone_king_positions,
+                      mate1_positions, mate1_rate, mate_rate, run_match)
 from net import Infer, Net, load, save
 
 ROOT = Path(__file__).resolve().parent
 MAX_LEGAL = chesszero.MAX_LEGAL
 
 PRESETS = {
-    # RTX 4070：網路 6 個殘差塊 × 64 通道，一次評估 512 盤
-    "4070": dict(blocks=6, channels=64, slots=512, sims=32, considered=16, discount=0.99, max_plies=400, starts="",
-                 buffer=500_000, batch=512, lr=1e-3, weight_decay=1e-4, round_positions=100_000,
-                 reuse=2.0, eval_minutes=30.0, eval_games=100),
+    # RTX 4070（階段 2）：網路 10 個殘差塊 × 128 通道，一次評估 512 盤，會認輸。
+    # resign、resign_check、batch、lr、slots 都還沒在 4070 上量過，見 README「階段 2」
+    "4070": dict(blocks=10, channels=128, slots=512, sims=32, considered=16, discount=0.99, max_plies=400,
+                 starts="", buffer=500_000, batch=512, lr=1e-3, weight_decay=1e-4, round_positions=100_000,
+                 reuse=2.0, eval_minutes=30.0, eval_games=100, resign=-0.9, resign_check=0.1),
+    # 階段 1 的 4070 設定：6×64、不認輸，跟上面比「放大網路值不值得」用
+    "4070-6x64": dict(blocks=6, channels=64, slots=512, sims=32, considered=16, discount=0.99, max_plies=400,
+                      starts="", buffer=500_000, batch=512, lr=1e-3, weight_decay=1e-4, round_positions=100_000,
+                      reuse=2.0, eval_minutes=30.0, eval_games=100, resign=-1.0, resign_check=0.1),
     # 沒有顯卡：雲端 4 核心用這個量過
     "cpu": dict(blocks=4, channels=48, slots=64, sims=32, considered=16, discount=0.99, max_plies=400, starts="",
                 buffer=200_000, batch=256, lr=1e-3, weight_decay=1e-4, round_positions=20_000,
-                reuse=2.0, eval_minutes=15.0, eval_games=60),
-    # 只練王＋后 對 單王：起始局面換成隨機的 KQK，上限 100 個半回合
+                reuse=2.0, eval_minutes=15.0, eval_games=60, resign=-0.9, resign_check=0.1),
+    # 只練王＋后 對 單王：起始局面換成隨機的 KQK，上限 100 個半回合。
+    # 不認輸：單王那方一定輸，開了認輸強方就練不到殺王
     "kqk": dict(blocks=4, channels=32, slots=64, sims=32, considered=16, discount=0.99, max_plies=100, starts="kqk",
                 buffer=100_000, batch=256, lr=1e-3, weight_decay=1e-4, round_positions=10_000,
-                reuse=2.0, eval_minutes=5.0, eval_games=200),
+                reuse=2.0, eval_minutes=5.0, eval_games=200, resign=-1.0, resign_check=0.1),
 }
+RESIGN_TABLE = (-0.98, -0.95, -0.9, -0.8, -0.7)   # 每輪印這幾個門檻的誤判率
+RESIGN_RECENT = 2000   # 誤判率用最近幾盤不准認輸的棋局算
 KQK_TRAIN_SEED = 7
 LIVE_EVERY = 0.5      # 秒：最多多久寫一次 live.json
 WATCH = 4             # 觀戰畫面顯示幾盤
@@ -125,6 +139,7 @@ class Live:
         self.last = 0.0
         self.spent = 0.0
         self.recent = deque(maxlen=1000)   # 最近 1000 盤自我對弈的結果
+        self.checks = deque(maxlen=RESIGN_RECENT)   # 最近不准認輸的棋局，量誤判率用
         self.curves = {"loss": [], "eval": [], "speed": []}
         self.stats = {}
         self.phase = "selfplay"
@@ -155,6 +170,21 @@ class Live:
         self.spent += time.perf_counter() - t0
 
 
+def resign_fp(checks, threshold: float) -> tuple[float | None, int]:
+    """不准認輸的棋局裡，某一方的價值曾經低於門檻（照理會認輸）、最後卻沒輸的比例。回傳 (比例, 這種棋局數)"""
+    would = fp = 0
+    for r in checks:
+        for side, low in zip("wb", r["min_value"]):
+            if low is not None and low < threshold:
+                would += 1
+                fp += r["winner"] != ("b" if side == "w" else "w")
+    return (fp / would if would else None), would
+
+
+def avg_plies(results) -> float:
+    return sum(r["plies"] for r in results) / len(results) if results else 0.0
+
+
 def read_metrics(path: Path, live: Live) -> None:
     """接著跑時，把之前的曲線讀回來"""
     if not path.exists():
@@ -173,15 +203,19 @@ def evaluate(cfg: dict, net: Net, prev_path: Path | None, device: str, state: di
     out = {"type": "eval", "step": state["step"], "hours": state["hours"], "games": state["games"]}
     sims = cfg["sims"]
     if cfg["starts"] == "kqk":
-        out["kqk"] = kqk_rate(net, device, tests["kqk"], sims)
+        out["kqk"] = mate_rate(net, device, tests["kqk"], sims)
         return out
     out["mate1"] = mate1_rate(net, device, tests["mate1"])
+    out["krk"] = mate_rate(net, device, tests["krk"], sims)
     n = cfg["eval_games"]
     out["vs_random"] = run_match([net], device, ("net:0", "random"), n, sims, seed=state["evals"])["score"]
     out["vs_material"] = run_match([net], device, ("net:0", "material:1"), n, sims, seed=state["evals"])["score"]
     if prev_path is not None:
         prev, _ = load(prev_path, device)
         out["vs_prev"] = run_match([net, prev], device, ("net:0", "net:1"), n, sims, seed=state["evals"])["score"]
+    # Elo：累加對上一版的差（第一次是 0），和對只算子力的差
+    out["elo"] = round(state.get("elo", 0.0) + (elo_diff(out["vs_prev"], n)[0] if "vs_prev" in out else 0.0), 1)
+    out["elo_material"] = round(elo_diff(out["vs_material"], n)[0], 1)
     return out
 
 
@@ -231,16 +265,18 @@ def main() -> None:
 
     tests = {}
     if cfg["starts"] == "kqk":
-        starts = kqk_positions(2000, KQK_TRAIN_SEED, False, cfg["max_plies"])
-        tests["kqk"] = kqk_positions(200, KQK_TEST_SEED, True)
+        starts = lone_king_positions(2000, KQK_TRAIN_SEED, False, cfg["max_plies"])
+        tests["kqk"] = lone_king_positions(200, KQK_TEST_SEED, True)
     else:
         starts = []
         tests["mate1"] = mate1_positions(1000, MATE1_SEED)
+        tests["krk"] = lone_king_positions(200, KRK_TEST_SEED, True, piece="R")
 
     pool = chesszero.Pool(slots=cfg["slots"], games=0, sims=cfg["sims"], considered=cfg["considered"],
                           gumbel_scale=1.0, discount=cfg["discount"], max_plies=cfg["max_plies"],
-                          random_plies=0, record=True,
-                          players=("net:0", "net:0"), starts=starts, seed=args.seed * 100_003 + state["rounds"])
+                          random_plies=0, record=True, players=("net:0", "net:0"), starts=starts,
+                          resign=cfg["resign"] if cfg["resign"] > -1 else None, resign_check=cfg["resign_check"],
+                          seed=args.seed * 100_003 + state["rounds"])
     infer = Infer([net], device)
     buf = Buffer(cfg["buffer"])
     live = Live(run_dir / "live.json", run)
@@ -266,7 +302,8 @@ def main() -> None:
             "buffer": buf.n, "hours": round(hours(), 3),
             "games_per_hour": games_session / h if h > 0 else None,
             "params": params, "net": f"{cfg['blocks']}x{cfg['channels']}", "sims": cfg["sims"],
-            "device": device,
+            "device": device, "resign": cfg["resign"] if cfg["resign"] > -1 else None,
+            "resign_fp": resign_fp(live.checks, cfg["resign"]) if cfg["resign"] > -1 else None,
         })
 
     def do_eval() -> None:
@@ -276,6 +313,8 @@ def main() -> None:
         prev = run_dir / state["prev"] if state["prev"] else None
         e = evaluate(cfg, net, prev, device, state, tests)
         e["eval_sec"] = round(time.monotonic() - ev0, 1)
+        if "elo" in e:
+            state["elo"] = e["elo"]
         name = f"net_{state['evals']:04d}.pt"
         save(run_dir / name, net, state=state, cfg=cfg)
         state["evals"] += 1
@@ -285,7 +324,8 @@ def main() -> None:
         log(e)
         live.curves["eval"].append(e)
         print(f"評估（第 {e['step']} 步）：" + "、".join(f"{k} {v:.1%}" for k, v in e.items()
-                                  if k in ("mate1", "kqk", "vs_random", "vs_material", "vs_prev"))
+                                  if k in ("mate1", "kqk", "krk", "vs_random", "vs_material", "vs_prev"))
+              + "".join(f"、{k} {e[k]:+.0f}" for k in ("elo", "elo_material") if k in e)
               + f"（{e['eval_sec']:.0f} 秒）", flush=True)
 
     try:
@@ -309,6 +349,8 @@ def main() -> None:
                     new += buf.add(pool.take_records())
                     for r in pool.take_results():
                         live.recent.append(r)
+                        if r["resign_off"]:
+                            live.checks.append(r)
                         state["games"] += 1
                         games_session += 1
                     update_stats()
@@ -339,13 +381,20 @@ def main() -> None:
                  **{k: round(v, 4) for k, v in avg.items()},
                  "games_per_hour": round(games_session / h), "evals_per_sec": round((pool.evals - evals0) / sp_secs),
                  "selfplay_sec": round(sp_secs, 1), "train_sec": round(tr_secs, 1),
-                 "live_share": round(live.spent / (time.monotonic() - t_start), 5)}
+                 "live_share": round(live.spent / (time.monotonic() - t_start), 5),
+                 "resign_share": round(sum(r["reason"] == "resign" for r in live.recent) / max(1, len(live.recent)), 4),
+                 "plies": round(avg_plies(live.recent), 1),
+                 "plies_no_resign": round(avg_plies([r for r in live.recent if r["resign_off"]]), 1),
+                 "resign_fp": {str(t): resign_fp(live.checks, t) for t in RESIGN_TABLE}}
             log(m)
             live.curves["loss"].append([state["step"], m["kl"], m["value"]])
             live.curves["speed"].append([m["hours"], m["games_per_hour"]])
             print(f"第 {state['rounds']} 輪：{state['games']} 盤、第 {state['step']} 步，"
                   f"策略 KL {m['kl']:.3f}、價值 {m['value']:.3f}，每小時 {m['games_per_hour']} 盤，"
                   f"自我對弈 {sp_secs:.0f} 秒、訓練 {tr_secs:.0f} 秒，畫面寫檔佔 {m['live_share']:.2%}", flush=True)
+            fps = "、".join(f"{t} {fp:.1%}（{k} 盤）" for t, (fp, k) in m["resign_fp"].items() if fp is not None)
+            print(f"    認輸 {m['resign_share']:.1%} 的棋局，平均 {m['plies']:.0f} 個半回合"
+                  f"（不准認輸的 {m['plies_no_resign']:.0f}）；誤判率 {fps or '還沒有資料'}", flush=True)
 
             # 3. 存檔
             net.eval()
