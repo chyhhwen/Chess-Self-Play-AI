@@ -15,7 +15,7 @@
   .boards { grid-template-columns: var(--board-size); }
 }
 
-.game { display: grid; gap: 6px; }
+.game { display: grid; gap: 6px; margin: 0; }   /* figure 預設左右各 40px，會擠到統計 */
 .game figcaption { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; color: var(--muted); }
 .game .result { color: var(--fg); font-weight: 600; }
 
