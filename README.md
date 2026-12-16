@@ -30,7 +30,7 @@
 | `train.py` | 主程式：自我對弈 → 訓練 → 存檔 → 評估，一直循環 |
 | `export_onnx.py` | 網路匯出成 ONNX（給網站），比對 PyTorch 和 onnxruntime 的數字 |
 | `evaluate.py` | 跟亂走、只算子力、舊版下棋（附 Elo 差），加一步殺、王后殺王、城堡殺王三個測試 |
-| `python_tests/` | Python 模組、網路、訓練一步的冒煙測試 |
+| `python_tests/` | Python 模組、網路、訓練的測試（含過擬合測試） |
 | `tools/crosscheck.mjs` | 用 chess 網站的 `js/game.js` 重播對局，跟 Rust 比 |
 | `tools/check_gpu.py` | 確認 CUDA 版 PyTorch 看得到顯卡 |
 | `tools/bench.py` | 量自我對弈速度，Rust 和網路各佔多少時間 |
@@ -146,7 +146,8 @@ python -m unittest discover python_tests
 ```
 
 確認：`cargo test` 每一段都是 `test result: ok`（共 21 個測試），unittest 最後一行是 `OK`。
-unittest 共 13 個測試；還沒裝 PyTorch 的話，要 PyTorch 的 6 個會顯示 skipped，裝了第 8 步再跑一次。
+unittest 共 14 個測試；還沒裝 PyTorch 的話，要 PyTorch 的 7 個會顯示 skipped，裝了第 8 步再跑一次。
+裝了 PyTorch 之後，印出 `OK` 以後程序可能會當掉（結束碼不是 0），原因見 TRAINING.md「開始、停止、接著練」，不影響結果。
 ONNX 那 1 個還要裝 onnxscript、onnxruntime（第 10 步），沒裝也是 skipped。
 
 ### 6. 跟網站交叉檢查

@@ -1,4 +1,4 @@
-"""網路和訓練的冒煙測試（要裝 PyTorch）：python -m unittest discover python_tests"""
+"""網路和訓練的測試（要裝 PyTorch）：python -m unittest discover python_tests"""
 import sys
 import unittest
 from pathlib import Path
@@ -50,6 +50,47 @@ class NetTest(unittest.TestCase):
             last = train_step(net, opt, buf.sample(32, rng), "cpu")
         self.assertGreaterEqual(first["kl"], -1e-4)   # KL ≥ 0
         self.assertLess(last["policy"], first["policy"])
+
+    def test_overfit_fixed_batch(self):
+        # 過擬合測試（plan.md 第 6 節）：同一小批局面反覆訓練，損失要降到接近 0。
+        # 降不下來就是網路、損失或訓練樣本的格式寫錯了，跟強化學習無關。
+        # 策略的交叉熵最低只到目標本身的熵，所以看 KL（交叉熵 − 目標的熵），價值看均方誤差。
+        from net import Net
+        from train import Buffer, train_step
+        rng = np.random.default_rng(5)
+        # 真的自我對弈樣本。網路輸出換成固定亂數，搜尋出來的策略目標才夠尖：
+        # 全部輸出 0 的話目標幾乎平均，沒訓練的網路一開始就差不多背完了
+        pool = chesszero.Pool(slots=8, games=8, sims=8, considered=8, max_plies=40, seed=5)
+        while not pool.done:
+            x, m = pool.request()
+            if len(m):
+                pool.respond((rng.standard_normal((len(m), chesszero.POLICY_SIZE)) * 2).astype(np.float32),
+                             rng.uniform(-0.5, 0.5, len(m)).astype(np.float32))
+        rec = pool.take_records()
+        # 一樣的輸入只留一個：同一個輸入配兩個不同的目標，損失本來就降不到 0
+        _, uniq = np.unique(rec["planes"].reshape(len(rec["z"]), -1), axis=0, return_index=True)
+        keep = np.sort(rng.choice(uniq, 64, replace=False))
+        sub = {k: v[keep] for k, v in rec.items()}
+        # 價值目標換成固定亂數：亂走 40 個半回合幾乎都是截斷和棋，z 全是 0，評估頭輸出常數就背完了
+        sub["z"] = rng.uniform(-0.9, 0.9, len(keep)).astype(np.float32)
+        buf = Buffer(len(keep))   # 照訓練時的存法：盤面 uint8、策略目標 float16
+        buf.add(sub)
+        batch = buf.planes, buf.nlegal, buf.idx, buf.prob, buf.z
+        # 至少 2 個殘差塊：1 塊的話策略頭每一格只看得到周圍 4 格，只差在遠處的兩個局面
+        # 背不出不同的目標（實測會卡在 KL 0.025 左右）；2 塊看得到 6 格，這組資料夠用
+        torch.manual_seed(0)
+        net = Net(2, 32)
+        opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-4)
+        first = train_step(net, opt, batch, "cpu")
+        for _ in range(200):
+            last = train_step(net, opt, batch, "cpu")
+        self.assertGreater(first["kl"], 1.0)      # 一開始離目標很遠，這個測試才量得到東西
+        self.assertGreater(first["value"], 0.1)
+        self.assertLess(last["kl"], 0.05)
+        self.assertLess(last["value"], 0.01)
+        # KL 不會小於 0（策略目標存成 float16，加總差一點點，留 0.001）。
+        # 小於 0 代表有目標機率沒算進交叉熵，例如遮罩少算最後一個合法步：實測會降到 -0.06
+        self.assertGreater(last["kl"], -1e-3)
 
 
 @unittest.skipIf(torch is None, "沒有裝 PyTorch")
