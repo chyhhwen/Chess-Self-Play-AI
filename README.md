@@ -7,7 +7,7 @@
 長時間訓練和認輸門檻要在 4070 上跑、上調（見 [TRAINING.md](TRAINING.md)）。
 
 階段 3（放上網站）先做了不用訓練好權重的兩項：匯出 ONNX 並比對數字、給網站 JS 比對用的編碼對照表
-（見「階段 3：網站用的檔案」）。網站那邊的 `js/ai.js`、`js/ai-worker.js` 還沒寫。
+（見「階段 3：網站用的檔案」）。網站那邊做好了盤面編碼、走法編號和對照表測試，`js/ai.js`、`js/ai-worker.js` 還沒寫。
 
 階段 1（小網路自我對弈、整條流程跑通）的結果在「階段 1：雲端實測」。
 
@@ -392,13 +392,15 @@ ONNX 檔的 metadata 記了 blocks、channels、planes、policy_size 和來源�
 
 ## 階段 3：網站之後要做的
 
-這些要改 chess 網站專案（這次沒動）：
+這些要改 chess 網站專案。
 
-1. **對照表測試：** 把 `tools/out/encoding.jsonl` 複製到網站的測試資料夾，寫一個 `node --test`：
-   每盤用 `js/game.js` 照 `moves` 重播，每個局面比 JS 算的 20 張平面（照上面的規則展開）、
-   每個合法走法的編號（走法 → 編號、編號 → 走法兩個方向），和合法走法的集合。
-2. **`js/ai.js`：** 盤面編碼和走法編號，照 `src/encode.rs`、`src/moveindex.rs` 開頭的註解寫，用第 1 步的測試對。
-   要注意的三處：黑方走時棋盤上下翻（格子 ^ 56）、重複平面照網站自己判重複的方式（chess.js）、吃過路兵平面只標能合法吃的格子。
+1. **已完成（2026-12-16）：** 網站的 `js/ai-encode.js`（盤面編碼、走法編號）和 `tests/ai-encode.test.js`。
+   測試用 `js/game.js` 重播 `tests/fixtures/encoding.jsonl`（就是上面的對照表，30 盤），
+   4,980 個局面的 20 張平面、108,989 個走法編號逐一比對，編號在同一個局面裡不重複（能反查）。
+   合法走法的集合沒在那邊比：交叉檢查已經拿同一份 `game.js` 比過，逐格列出要多 13 秒。
+   重複次數要從網站的 `Game` 拿，`game.js` 多了唯讀的 `repeats`。
+   Rust 的規則或編碼改過（例如套了 FIDE 補丁），要重新產生對照表、複製到網站的 `tests/fixtures/`。
+2. **`js/ai.js`：** 主執行緒這邊：開 worker、把 `fen` 和 `repeats` 交出去、收到走法後走棋。
 3. **`js/ai-worker.js`：** 在 Web Worker 用 onnxruntime-web 載入 `.onnx`，輸入 `planes`，
    `policy` 只取合法走法的編號再 softmax，`value` 是輪到走那方的勝負估計。
 4. **還沒定的：** 網站上要不要搜尋、搜幾次（每次 16 ms 左右）；12.9 MB 的模型檔怎麼放（直接進 repo、Git LFS 或改成 float16 減半）。

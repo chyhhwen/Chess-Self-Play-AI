@@ -336,7 +336,7 @@ viewer 放在訓練專案裡，用 `config.toml` 的 `chess_site`（或 `--site`
 建議在 worker 裡用 JavaScript 寫一個簡單的 MCTS，走法用網站已經有的 chess.js 產生。瀏覽器裡每步只搜幾十到一百多次，時間主要花在模型推論，chess.js 不會是瓶頸（估算）。
 
 編碼和走法編號要跟 Rust 那邊一致，所以要有一組共用的測試資料：`randgames --encode` 匯出
-30 盤、4,950 個半回合的對照表（`tools/out/encoding.jsonl`，已完成），網站那邊的 `node --test` 還沒寫。
+30 盤、4,950 個半回合的對照表（`tools/out/encoding.jsonl`，已完成），網站那邊的 `node --test` 也寫好了（`js/ai-encode.js`、`tests/ai-encode.test.js`）。
 
 另一個做法是把 Rust 的搜尋編成 WebAssembly，程式只有一份；代價是網站多一個編譯步驟，而你的網站目前完全沒有建置流程。等 JavaScript 版真的太慢再考慮。
 
@@ -400,7 +400,7 @@ viewer 放在訓練專案裡，用 `config.toml` 的 `chess_site`（或 `--site`
 不用訓練好權重的兩項先做了：`export_onnx.py`、編碼對照表（README「階段 3」）。
 
 - [ ] 同一組局面的 PyTorch 和 onnxruntime-web 輸出對得上（Python 版 onnxruntime 已經比過、一致；web 版還沒）
-- [ ] JavaScript 的編碼、走法編號跟 Rust 匯出的對照表一致（`node --test`）：對照表已匯出，JS 還沒寫
+- [x] JavaScript 的編碼、走法編號跟 Rust 匯出的對照表一致（`node --test`）：網站的 `tests/ai-encode.test.js`，4,980 個局面
 - [ ] 強對手在你的手機上一步 2 秒內走完（先設的目標，可調）
 - [ ] 三級對手彼此對戰，強度排序符合預期
 - [ ] 更新 README 和架構文件
