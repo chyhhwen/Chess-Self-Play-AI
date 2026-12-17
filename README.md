@@ -7,8 +7,8 @@
 訓練還在跑，進步變慢了，等它不再進步時決定放大網路、加搜尋次數還是停。
 怎麼訓練、看哪些數字、什麼時候停見 [TRAINING.md](TRAINING.md)；雲端 CPU 的小規模驗證見「階段 2：雲端驗證」。
 
-階段 3（放上網站）先做了不用訓練好權重的兩項：匯出 ONNX 並比對數字、給網站 JS 比對用的編碼對照表
-（見「階段 3：網站用的檔案」）。網站那邊做好了盤面編碼、走法編號和對照表測試，`js/ai.js`、`js/ai-worker.js` 還沒寫。
+階段 3（放上網站）：`net_0085`（4070 訓練 47 小時）匯出 ONNX 放進 chess 網站，網站上已經可以跟電腦下
+（一種強度、不搜尋，見「階段 3：網站用的檔案」「階段 3：網站之後要做的」）。還沒在手機上量速度、還沒做三種強度。
 
 階段 1（小網路自我對弈、整條流程跑通）的結果在「階段 1：雲端實測」。
 
@@ -34,6 +34,7 @@
 | `tools/crosscheck.mjs` | 用 chess 網站的 `js/game.js` 重播對局，跟 Rust 比 |
 | `tools/check_gpu.py` | 確認 CUDA 版 PyTorch 看得到顯卡 |
 | `tools/bench.py` | 量自我對弈速度，Rust 和網路各佔多少時間；`--overlap` 量兩個對局池輪流 |
+| `tools/onnx_fixture.py` | 給網站測試用的對照資料：PyTorch 對一批局面算的合法走法 logit 和價值 |
 | `tools/bench_infer.py` | 只量網路推論：同一批局面比較幾種寫法（併 BatchNorm、fp16、channels_last、CUDA Graphs）的速度和數字 |
 | `selfplay.py` | 亂走對亂走（不用網路），看畫面、量規則速度用 |
 | `viewer/` | 即時畫面：`server.py`（標準函式庫）+ 網頁 |
@@ -422,6 +423,23 @@ ONNX 檔的 metadata 記了 blocks、channels、planes、policy_size 和來源�
 - 速度參考：onnxruntime-web 在 Node 單執行緒，10 × 128 一個局面約 16 ms（批次 8、32 每個局面也差不多），
   所以每步搜尋 32 次約 0.5 秒。瀏覽器的實際速度要在網站上量。
 - onnxruntime-web 那兩行是另外寫腳本量的，沒有放進專案（要另裝 npm 套件）。
+  訓練好的網路改由網站的 `tests/ai-engine.test.js` 比（見下面「`net_0085`」）。
+
+**`net_0085`（2026-12-17）：** 4070 訓練 47 小時的 10 × 128，`python export_onnx.py runs/main/net_0085.pt`
+→ `runs/main/net_0085.onnx`（12.9 MB），複製到網站的 `ai/`。
+
+- Python 3.15 在 Windows 上還沒有 `onnxruntime` 的套件（pip 找不到），`export_onnx.py` 寫完 `.onnx` 之後的比對那一步會失敗、
+  結束碼 1；檔案本身是好的。改用 `tools/onnx_fixture.py` 出對照資料，在網站實際用的 onnxruntime-web 上比：
+
+  ```
+  python tools/onnx_fixture.py runs/main/net_0085.pt --out ../chess/tests/fixtures/onnx-net_0085.json
+  ```
+
+  200 個亂走對局裡的局面（含開局）、5,170 個合法走法，存 FEN、重複與否、PyTorch（CPU、float32）的合法走法 logit 和價值（191 KB）。
+  網站的 `tests/ai-engine.test.js` 從 FEN 用 JS 編碼、onnxruntime-web 1.31.1（Node、WASM）跑：
+  logit 最大差 1.9e-5、價值 4.6e-6、合法走法機率 2.5e-6，第一名走法 200 個全一致；chess.js 的合法走法跟 Rust 一樣。
+- 速度：Node 單執行緒一個局面約 19 ms；headless Edge（這台桌機）模型載入 421 ms、一次評估 24.6 ms。
+- 開局局面網路給 e2e4 100%，不加隨機的話電腦執白每盤都下 1.e4。
 
 **編碼對照表（`randgames --encode`）：** 每盤多一個 `enc` 欄位，每個局面（含起始局面，跟 `check` 對齊）一項：
 
@@ -452,11 +470,18 @@ ONNX 檔的 metadata 記了 blocks、channels、planes、policy_size 和來源�
    合法走法的集合沒在那邊比：交叉檢查已經拿同一份 `game.js` 比過，逐格列出要多 13 秒。
    重複次數要從網站的 `Game` 拿，`game.js` 多了唯讀的 `repeats`。
    Rust 的規則或編碼改過（例如套了 FIDE 補丁），要重新產生對照表、複製到網站的 `tests/fixtures/`。
-2. **`js/ai.js`：** 主執行緒這邊：開 worker、把 `fen` 和 `repeats` 交出去、收到走法後走棋。
-3. **`js/ai-worker.js`：** 在 Web Worker 用 onnxruntime-web 載入 `.onnx`，輸入 `planes`，
-   `policy` 只取合法走法的編號再 softmax，`value` 是輪到走那方的勝負估計。
-4. **還沒定的：** 網站上要不要搜尋、搜幾次（每次 16 ms 左右）；12.9 MB 的模型檔怎麼放（直接進 repo、Git LFS 或改成 float16 減半）。
-   4070 已經練出網路，這些等在瀏覽器量過速度再決定。
+2. **已完成（2026-12-17）：跟電腦下可以玩。** 細節在網站的架構文件里程碑 7，這裡只記跟訓練有關的：
+   - `js/ai-engine.js`：onnxruntime-web 跑網路，`policy` 只取合法走法的編號再 softmax，`value` 從輪到走那方看。
+     不搜尋；有一步殺就殺（跟訓練的搜尋前檢查一樣，網路本身認得的約六成）。`temperature` 留給弱一點的對手
+   - `js/ai-worker.js`（Web Worker）、`js/ai.js`（主執行緒：開 worker、交出 `fen` 和 `repeats`、收回走法）
+   - `main.js`：跟電腦下是本機對下加一個 `aiColor`；大廳多一張「跟電腦下」卡片（執白、執黑、隨機，不計時）
+   - 網站多了 `ai/net_0085.onnx`、`vendor/onnxruntime-web/`（只有 WASM 版三個檔）、`tests/ai-engine.test.js`、`tools/ai-bench.html`
+3. **還沒做、還沒定的：**
+   - 手機上的速度（目標一步 2 秒內）：部署之後開網站的 `tools/ai-bench.html`
+   - 三種強度：挑三份權重（例如 `net_0010`、`net_0040`、`net_0085`），或同一份配不同的 `temperature`、搜尋次數
+   - 網站上要不要搜尋、搜幾次：桌機一次評估約 25 ms，等手機量出來再決定
+   - 大檔怎麼放：模型 12.9 MB、onnxruntime 的 `.wasm` 14.8 MB。直接進 repo、Git LFS 或模型改成 float16 減半
+   - 換模型時要重跑 `tools/onnx_fixture.py`，網站測試的模型路徑、對照資料檔名跟著改
 
 ## Python 模組
 

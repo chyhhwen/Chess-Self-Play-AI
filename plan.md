@@ -1,10 +1,10 @@
 # 西洋棋自我對弈 AI 規劃
 
-2026年12月14日 · @chyhhwen（2026-12-16 對過程式和 4070 訓練結果更新）
+2026年12月14日 · @chyhhwen（2026-12-17 對過程式和 4070 訓練結果更新）
 
-**現況：** 階段 0、1 完成。階段 2 在 4070 上訓練 22 小時（77 萬盤），
-子力、殺王、認輸三項過關條件都過了；訓練還在跑，等 Elo 不再上升時決定放大網路、加搜尋次數還是停。
-階段 3 做完不用訓練好權重的三項（ONNX 匯出、編碼對照表、網站的盤面編碼和測試）。
+**現況：** 階段 0、1 完成。階段 2 在 4070 上訓練 47 小時（150 萬盤），
+子力、殺王、認輸三項過關條件都過了；Elo 還在升，等它不再上升時決定放大網路、加搜尋次數還是停。
+階段 3：`net_0085` 已經放上網站，可以跟電腦下（一種強度、不搜尋）；還沒在手機上量、還沒做三種強度。
 各階段勾了哪些見第 9 節。指令、實測數字以 README、TRAINING.md 為準，這份只講設計和取捨。
 
 4070 開發機的環境（2026-12-15 裝好、測過）：Windows 11、RTX 4070、12 個邏輯核心，
@@ -334,9 +334,10 @@ viewer 放在訓練專案裡，用 `config.toml` 的 `chess_site`（或 `--site`
 
 | 檔案 | 內容 |
 | --- | --- |
-| `js/ai.js` | 主執行緒這邊：開 worker、把盤面交出去、收到走法後呼叫 `playLocal(g => g.move(uci, …))` |
-| `js/ai-worker.js` | 載入模型、編碼盤面、跑搜尋、回傳走法和評估 |
-| `ai/*.onnx` | 幾個不同強度的模型。`export_onnx.py` 現在匯出 float32，10 × 128 一個 12.9 MB；fp16 約減半，還沒定要不要轉 |
+| `js/ai.js` | 主執行緒這邊：開 worker、把盤面交出去、收回走法。走棋由 `main.js` 呼叫 `playLocal(g => g.move(uci, …))` |
+| `js/ai-worker.js` | Web Worker：收訊息、一個一個交給 `ai-engine.js` |
+| `js/ai-engine.js` | 載入模型、編碼盤面、只取合法走法、一步殺檢查、挑步（現在不搜尋）。worker 和 `node --test` 共用 |
+| `ai/*.onnx` | 幾個不同強度的模型，現在只有 `net_0085.onnx`。`export_onnx.py` 匯出 float32，10 × 128 一個 12.9 MB；fp16 約減半，還沒定要不要轉 |
 | `vendor/onnxruntime-web/` | 原封不動放進來，跟 chess.js、peerjs 一樣不依賴 CDN |
 
 ### 在瀏覽器裡跑模型
@@ -345,7 +346,8 @@ viewer 放在訓練專案裡，用 `config.toml` 的 `chess_site`（或 `--site`
 - 版本 1.31.1 只用 WebAssembly 的話，主要是 `ort-wasm-simd-threaded.wasm` 一個檔 14.2 MiB（從 npm 套件實際讀的，未壓縮）。只在選了「跟電腦下」時才載入，不拖慢大廳
 - WebGPU 版檔案更大（28 MiB），且不是每台手機都有，第一版不用
 - 模型用 `export_onnx.py` 匯出（已完成），拿 1,000 個亂走對局裡的局面在 PyTorch 和 onnxruntime（Python 版）各跑一次比數字。
-  onnxruntime-web 在 Node（WASM）比過 300 個局面、一致；瀏覽器裡還沒比
+  onnxruntime-web 在 Node（WASM）比過 300 個局面、一致。訓練好的 `net_0085` 改由網站的 `tests/ai-engine.test.js`
+  拿 PyTorch 的對照資料比（Python 3.15 還沒有 onnxruntime）：200 個局面、一致。瀏覽器裡跑得動（headless Edge，一次評估約 25 ms），數字還沒在瀏覽器裡比
 
 ### 搜尋放哪
 
@@ -418,10 +420,11 @@ viewer 放在訓練專案裡，用 `config.toml` 的 `chess_site`（或 `--site`
 ### 階段 3：放上網站
 
 挑三份權重匯出 ONNX，寫 `js/ai.js`、`js/ai-worker.js`，大廳加「跟電腦下」。
-不用訓練好權重的先做了：`export_onnx.py`、編碼對照表、網站的 `js/ai-encode.js` 和測試（README「階段 3」）。
-訓練好的權重已經有了（`runs/main/net_XXXX.pt`），其他項目可以開始做。
+做了（README「階段 3」）：`export_onnx.py`、編碼對照表、網站的 `js/ai-encode.js` 和測試；
+2026-12-17 `net_0085` 放上網站，`js/ai.js`、`js/ai-worker.js`、`js/ai-engine.js`、大廳的「跟電腦下」都寫好了，一種強度、不搜尋。
 
-- [ ] 同一組局面的 PyTorch 和 onnxruntime-web 輸出對得上（Python 版 onnxruntime、Node 裡的 onnxruntime-web 都比過、一致；瀏覽器裡還沒）
+- [ ] 同一組局面的 PyTorch 和 onnxruntime-web 輸出對得上（Python 版 onnxruntime、Node 裡的 onnxruntime-web 都比過、一致；
+  `net_0085` 在 Node 的 onnxruntime-web 上 200 個局面一致。瀏覽器裡跑得動，數字還沒在瀏覽器裡比）
 - [x] JavaScript 的編碼、走法編號跟 Rust 匯出的對照表一致（`node --test`）：網站的 `tests/ai-encode.test.js`，4,980 個局面
 - [ ] 強對手在你的手機上一步 2 秒內走完（先設的目標，可調）
 - [ ] 三級對手彼此對戰，強度排序符合預期
