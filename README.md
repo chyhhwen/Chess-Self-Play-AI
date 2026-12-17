@@ -476,12 +476,15 @@ ONNX 檔的 metadata 記了 blocks、channels、planes、policy_size 和來源�
    - `js/ai-worker.js`（Web Worker）、`js/ai.js`（主執行緒：開 worker、交出 `fen` 和 `repeats`、收回走法）
    - `main.js`：跟電腦下是本機對下加一個 `aiColor`；大廳多一張「跟電腦下」卡片（執白、執黑、隨機，不計時）
    - 網站多了 `ai/net_0085.onnx`、`vendor/onnxruntime-web/`（只有 WASM 版三個檔）、`tests/ai-engine.test.js`、`tools/ai-bench.html`
+   - 模型還沒載入好時有下載進度條：worker 自己下載 WASM 和模型、回報進度。GitHub Pages 用 gzip 傳，實際下載約 16 MB
+     （`.wasm` 14.8 MB → 3.9 MB；模型 12.9 MB → 11.9 MB，float32 的權重幾乎壓不下去）
+   - 大檔直接放進網站 repo。之後要常換模型或放三個模型，再考慮把模型轉成 float16（約減半）或 Git LFS
 3. **還沒做、還沒定的：**
    - 手機上的速度（目標一步 2 秒內）：部署之後開網站的 `tools/ai-bench.html`
    - 三種強度：挑三份權重（例如 `net_0010`、`net_0040`、`net_0085`），或同一份配不同的 `temperature`、搜尋次數
    - 網站上要不要搜尋、搜幾次：桌機一次評估約 25 ms，等手機量出來再決定
-   - 大檔怎麼放：模型 12.9 MB、onnxruntime 的 `.wasm` 14.8 MB。直接進 repo、Git LFS 或模型改成 float16 減半
-   - 換模型時要重跑 `tools/onnx_fixture.py`，網站測試的模型路徑、對照資料檔名跟著改
+   - 換模型時要重跑 `tools/onnx_fixture.py`，網站測試的模型路徑、對照資料檔名跟著改；
+     網站 `js/ai.js` 的 `MODEL`（網址和 `bytes`，算下載進度用）也要改
 
 ## Python 模組
 
