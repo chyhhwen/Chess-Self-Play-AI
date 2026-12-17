@@ -45,22 +45,23 @@ ROOT = Path(__file__).resolve().parent
 MAX_LEGAL = chesszero.MAX_LEGAL
 
 PRESETS = {
-    # RTX 4070（階段 2）：網路 10 個殘差塊 × 128 通道，一次評估 512 盤，會認輸。
+    # RTX 4070（階段 2）：網路 10 個殘差塊 × 128 通道，會認輸。
+    # 兩個對局池各 512 盤輪流：一個在顯卡算網路時，另一個在 CPU 跑 Rust（tools/bench.py --overlap）
     # resign、resign_check、batch、lr、slots 都還沒在 4070 上量過，見 README「階段 2」
-    "4070": dict(blocks=10, channels=128, slots=512, sims=32, considered=16, discount=0.99, max_plies=400,
+    "4070": dict(blocks=10, channels=128, slots=512, pools=2, sims=32, considered=16, discount=0.99, max_plies=400,
                  starts="", buffer=500_000, batch=512, lr=1e-3, weight_decay=1e-4, round_positions=100_000,
                  reuse=2.0, eval_minutes=30.0, eval_games=100, resign=-0.9, resign_check=0.1),
     # 階段 1 的 4070 設定：6×64、不認輸，跟上面比「放大網路值不值得」用
-    "4070-6x64": dict(blocks=6, channels=64, slots=512, sims=32, considered=16, discount=0.99, max_plies=400,
+    "4070-6x64": dict(blocks=6, channels=64, slots=512, pools=2, sims=32, considered=16, discount=0.99, max_plies=400,
                       starts="", buffer=500_000, batch=512, lr=1e-3, weight_decay=1e-4, round_positions=100_000,
                       reuse=2.0, eval_minutes=30.0, eval_games=100, resign=-1.0, resign_check=0.1),
     # 沒有顯卡：雲端 4 核心用這個量過
-    "cpu": dict(blocks=4, channels=48, slots=64, sims=32, considered=16, discount=0.99, max_plies=400, starts="",
+    "cpu": dict(blocks=4, channels=48, slots=64, pools=1, sims=32, considered=16, discount=0.99, max_plies=400, starts="",
                 buffer=200_000, batch=256, lr=1e-3, weight_decay=1e-4, round_positions=20_000,
                 reuse=2.0, eval_minutes=15.0, eval_games=60, resign=-0.9, resign_check=0.1),
     # 只練王＋后 對 單王：起始局面換成隨機的 KQK，上限 100 個半回合。
     # 不認輸：單王那方一定輸，開了認輸強方就練不到殺王
-    "kqk": dict(blocks=4, channels=32, slots=64, sims=32, considered=16, discount=0.99, max_plies=100, starts="kqk",
+    "kqk": dict(blocks=4, channels=32, slots=64, pools=1, sims=32, considered=16, discount=0.99, max_plies=100, starts="kqk",
                 buffer=100_000, batch=256, lr=1e-3, weight_decay=1e-4, round_positions=10_000,
                 reuse=2.0, eval_minutes=5.0, eval_games=200, resign=-1.0, resign_check=0.1),
 }
@@ -274,11 +275,14 @@ def main() -> None:
         tests["mate1"] = mate1_positions(1000, MATE1_SEED)
         tests["krk"] = lone_king_positions(200, KRK_TEST_SEED, True, piece="R")
 
-    pool = chesszero.Pool(slots=cfg["slots"], games=0, sims=cfg["sims"], considered=cfg["considered"],
+    # pools 個對局池，各 slots 盤，輪流送給顯卡（見 selfplay 迴圈）。觀戰畫面只看第一個
+    pools = [chesszero.Pool(slots=cfg["slots"], games=0, sims=cfg["sims"], considered=cfg["considered"],
                           gumbel_scale=1.0, discount=cfg["discount"], max_plies=cfg["max_plies"],
                           random_plies=0, record=True, players=("net:0", "net:0"), starts=starts,
                           resign=cfg["resign"] if cfg["resign"] > -1 else None, resign_check=cfg["resign_check"],
-                          seed=args.seed * 100_003 + state["rounds"])
+                          seed=args.seed * 100_003 + state["rounds"] + k * 1_000_003)
+             for k in range(cfg["pools"])]
+    pool = pools[0]
     infer = Infer([net], device)
     buf = Buffer(cfg["buffer"])
     live = Live(run_dir / "live.json", run)
@@ -339,24 +343,35 @@ def main() -> None:
             net.eval()
             new = 0
             sp0 = time.monotonic()
-            evals0 = pool.evals
+            evals0 = sum(p.evals for p in pools)
             last_take = 0.0
+            # 每個池：收上一批的結果、在 CPU 上推進（respond + request），再把新的一批送給顯卡就走。
+            # 池 k 在 CPU 上跑的時候，顯卡在算池 k-1 剛送出的那批
+            pending = [None] * len(pools)
             while new < cfg["round_positions"]:
-                x, models = pool.request()
-                if len(models):
-                    pool.respond(*infer(x, models))
+                for k, p in enumerate(pools):
+                    if pending[k] is not None:
+                        p.respond(*infer.collect(pending[k]))
+                        pending[k] = None
+                    x, models = p.request()
+                    if len(models):
+                        pending[k] = infer.submit(x, models)
                 now = time.monotonic()
                 if now - last_take >= 0.25:
                     last_take = now
-                    new += buf.add(pool.take_records())
-                    for r in pool.take_results():
-                        live.recent.append(r)
-                        if r["resign_off"]:
-                            live.checks.append(r)
-                        state["games"] += 1
-                        games_session += 1
+                    for p in pools:
+                        new += buf.add(p.take_records())
+                        for r in p.take_results():
+                            live.recent.append(r)
+                            if r["resign_off"]:
+                                live.checks.append(r)
+                            state["games"] += 1
+                            games_session += 1
                     update_stats()
                     live.maybe_write(pool)
+            for k, p in enumerate(pools):   # 送出去的那幾批用舊權重收完，再開始訓練
+                if pending[k] is not None:
+                    p.respond(*infer.collect(pending[k]))
             sp_secs = time.monotonic() - sp0
             state["positions"] += new
             if buf.n < cfg["batch"] * 4:
@@ -381,7 +396,7 @@ def main() -> None:
             m = {"type": "train", "round": state["rounds"], "step": state["step"], "games": state["games"],
                  "positions": state["positions"], "hours": round(state["hours"], 4),
                  **{k: round(v, 4) for k, v in avg.items()},
-                 "games_per_hour": round(games_session / h), "evals_per_sec": round((pool.evals - evals0) / sp_secs),
+                 "games_per_hour": round(games_session / h), "evals_per_sec": round((sum(p.evals for p in pools) - evals0) / sp_secs),
                  "selfplay_sec": round(sp_secs, 1), "train_sec": round(tr_secs, 1),
                  "live_share": round(live.spent / (time.monotonic() - t_start), 5),
                  "resign_share": round(sum(r["reason"] == "resign" for r in live.recent) / max(1, len(live.recent)), 4),
@@ -400,6 +415,7 @@ def main() -> None:
 
             # 3. 存檔
             net.eval()
+            infer.refresh()   # 自我對弈用的是併過 BatchNorm 的複本，要換成剛訓練完的權重
             save(latest, net, opt=opt.state_dict(), state=state, cfg=cfg)
 
             # 4. 評估
