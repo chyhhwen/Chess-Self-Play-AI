@@ -35,6 +35,7 @@
 | `tools/check_gpu.py` | 確認 CUDA 版 PyTorch 看得到顯卡 |
 | `tools/bench.py` | 量自我對弈速度，Rust 和網路各佔多少時間；`--overlap` 量兩個對局池輪流 |
 | `tools/onnx_fixture.py` | 給網站測試用的對照資料：PyTorch 對一批局面算的合法走法 logit 和價值 |
+| `tools/levels.py` | 挑網站的三種強度：照網站的走法規則（不搜尋）讓幾個候選循環對戰 |
 | `tools/bench_infer.py` | 只量網路推論：同一批局面比較幾種寫法（併 BatchNorm、fp16、channels_last、CUDA Graphs）的速度和數字 |
 | `selfplay.py` | 亂走對亂走（不用網路），看畫面、量規則速度用 |
 | `viewer/` | 即時畫面：`server.py`（標準函式庫）+ 網頁 |
@@ -479,12 +480,25 @@ ONNX 檔的 metadata 記了 blocks、channels、planes、policy_size 和來源�
    - 模型還沒載入好時有下載進度條：worker 自己下載 WASM 和模型、回報進度。GitHub Pages 用 gzip 傳，實際下載約 16 MB
      （`.wasm` 14.8 MB → 3.9 MB；模型 12.9 MB → 11.9 MB，float32 的權重幾乎壓不下去）
    - 大檔直接放進網站 repo。之後要常換模型或放三個模型，再考慮把模型轉成 float16（約減半）或 Git LFS
-3. **還沒做、還沒定的：**
+3. **已完成（2026-12-18）：三種強度。** 網站 `js/ai.js` 的 `LEVELS`，都不搜尋。用 `tools/levels.py` 挑的
+   （照網站的走法規則、每對 400 盤；`evaluate.py` 量的是有搜尋的，不能直接拿來用）：
+
+   ```
+   python tools/levels.py random material runs/main/net_0003.pt@1 runs/main/net_0010.pt runs/main/net_0085.pt --games 400 --seed 1
+   ```
+
+   | 強度 | 網路 | temperature | 跟下一級對下 400 盤 |
+   | --- | --- | --- | --- |
+   | 弱 | `net_0003`（1.6 小時） | 1（照機率抽） | 對「只算子力、看 1 層」85.5% |
+   | 中 | `net_0010`（5.4 小時） | 0 | 98.4% |
+   | 強 | `net_0085`（47 小時） | 0 | 95.6% |
+
+   訓練結束後可以把「強」換成最後一份：同樣不搜尋，`net_0121` 對 `net_0085` 是 78.8%（40 盤）。
+4. **還沒做、還沒定的：**
    - 手機上的速度（目標一步 2 秒內）：部署之後開網站的 `tools/ai-bench.html`
-   - 三種強度：挑三份權重（例如 `net_0010`、`net_0040`、`net_0085`），或同一份配不同的 `temperature`、搜尋次數
    - 網站上要不要搜尋、搜幾次：桌機一次評估約 25 ms，等手機量出來再決定
    - 換模型時要重跑 `tools/onnx_fixture.py`，網站測試的模型路徑、對照資料檔名跟著改；
-     網站 `js/ai.js` 的 `MODEL`（網址和 `bytes`，算下載進度用）也要改
+     網站 `js/ai.js` 的 `LEVELS`（檔名和 `bytes`，算下載進度用）也要改
 
 ## Python 模組
 
