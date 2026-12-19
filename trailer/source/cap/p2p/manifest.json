@@ -1,0 +1,73 @@
+{
+ "host": {
+  "w": 1120,
+  "h": 720,
+  "dpr": 2
+ },
+ "guest": {
+  "w": 390,
+  "h": 844,
+  "dpr": 3
+ },
+ "code": "79T 7NM",
+ "codeRect": [
+  309,
+  178,
+  502,
+  48.390625
+ ],
+ "joinRect": [
+  35,
+  589.5,
+  320,
+  44
+ ],
+ "events": {
+  "2": [
+   "guest",
+   "text",
+   "你的貓好可愛"
+  ],
+  "4": [
+   "host",
+   "emote",
+   "love"
+  ],
+  "9": [
+   "guest",
+   "emote",
+   "surprised"
+  ],
+  "14": [
+   "host",
+   "emote",
+   "thinking"
+  ],
+  "20": [
+   "host",
+   "emote",
+   "crying"
+  ],
+  "24": [
+   "guest",
+   "emote",
+   "happy"
+  ]
+ },
+ "final": [
+  "你被將死了，對手贏了",
+  "將死對手，你贏了"
+ ],
+ "hostBoard": [
+  108,
+  93,
+  580,
+  580
+ ],
+ "guestBoard": [
+  16,
+  93,
+  358,
+  358
+ ]
+}
