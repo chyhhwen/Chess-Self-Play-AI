@@ -95,7 +95,7 @@ def make_handler(site: Path, live: Path):
                         self.wfile.flush()
                         quiet = time.monotonic()
                     time.sleep(POLL)
-            except (BrokenPipeError, ConnectionResetError):
+            except ConnectionError:
                 pass   # 瀏覽器關了
 
     return Handler
