@@ -28,7 +28,9 @@ import json
 import math
 import os
 import random
+import sys
 import time
+import traceback
 from collections import Counter, deque
 from pathlib import Path
 
@@ -432,5 +434,26 @@ def main() -> None:
         save(latest, net, opt=opt.state_dict(), state=state, cfg=cfg)
 
 
+def run_and_exit() -> None:
+    """跑 main()，然後直接結束行程，跳過 Python 的收尾。
+
+    backward 會讓 PyTorch 替每張顯卡開一條背景執行緒；Python 3.15 + PyTorch 2.14.1（Windows）收尾時
+    這些執行緒還在，就會 access violation（0xC0000005）。存檔、metrics 在 main() 裡都已經寫完、關檔，
+    收尾沒有別的事要做。argparse 的 --help、SystemExit 發生在訓練之前，照常結束。
+    """
+    code = 0
+    try:
+        main()
+    except Exception:
+        traceback.print_exc()
+        code = 1
+    except KeyboardInterrupt:   # main() 的 try 之外（例如正在存檔時）又按了 Ctrl+C
+        traceback.print_exc()
+        code = 130
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
+
+
 if __name__ == "__main__":
-    main()
+    run_and_exit()

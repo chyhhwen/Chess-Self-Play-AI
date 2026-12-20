@@ -1,4 +1,5 @@
 """網路和訓練的測試（要裝 PyTorch）：python -m unittest discover python_tests"""
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -8,6 +9,8 @@ import numpy as np
 import chesszero
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# 測試都在 CPU 上跑。看得到顯卡的話，backward 會開顯卡用的執行緒，Python 結束時會當掉（見 train.py 的 run_and_exit）
+os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
 try:
     import torch
 except ImportError:

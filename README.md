@@ -152,7 +152,6 @@ python -m unittest discover python_tests
 
 確認：`cargo test` 每一段都是 `test result: ok`（共 21 個測試），unittest 最後一行是 `OK`。
 unittest 共 14 個測試；還沒裝 PyTorch 的話，要 PyTorch 的 7 個會顯示 skipped，裝了第 8 步再跑一次。
-裝了 PyTorch 之後，印出 `OK` 以後程序可能會當掉（結束碼不是 0），原因見 TRAINING.md「開始、停止、接著練」，不影響結果。
 ONNX 那 1 個還要裝 onnxscript、onnxruntime（第 10 步），沒裝也是 skipped。
 
 ### 6. 跟網站交叉檢查
