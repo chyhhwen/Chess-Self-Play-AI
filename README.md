@@ -11,7 +11,7 @@
 接下來回到 10 × 128，試每步搜尋 64 次。見 TRAINING.md「放大到 15 × 192」。
 怎麼訓練、看哪些數字、什麼時候停見 [TRAINING.md](TRAINING.md)；雲端 CPU 的小規模驗證見「階段 2：雲端驗證」。
 
-階段 3（放上網站）：網站上可以跟電腦下，有弱、中、強三種強度（都不搜尋），「強」是 `net_0125`（4070 訓練 67 小時）。
+階段 3（放上網站）：網站上可以跟電腦下，有弱、中、強三種強度（都不搜尋），「強」是 `net_0158`（4070 訓練 84 小時）。
 手機上實際玩過、走得很快（沒量毫秒數）。見「階段 3：網站用的檔案」「階段 3：網站之後要做的」。
 
 階段 1（小網路自我對弈、整條流程跑通）的結果在「階段 1：雲端實測」。
@@ -449,6 +449,10 @@ ONNX 檔的 metadata 記了 blocks、channels、planes、policy_size 和來源�
 網站測試的 200 個局面：logit 最大差 2.6e-5、價值 2.2e-6、合法走法機率 3.1e-6，第一名走法全一致。
 開局局面給 d2d4 78.2%，電腦執白每盤都下 1.d4。
 
+**`net_0158`（2026-12-22，換掉網站的 `net_0125`）：** 4070 訓練 84 小時，匯出和比對的做法同上，檔案一樣大。
+網站測試的 200 個局面：logit 最大差 2.5e-5、價值 2.5e-6、合法走法機率 2.9e-6，第一名走法全一致。
+開局局面給 e2e4 99.9%，電腦執白每盤都下 1.e4。
+
 **編碼對照表（`randgames --encode`）：** 每盤多一個 `enc` 欄位，每個局面（含起始局面，跟 `check` 對齊）一項：
 
 ```
@@ -483,7 +487,7 @@ ONNX 檔的 metadata 記了 blocks、channels、planes、policy_size 和來源�
      不搜尋；有一步殺就殺（跟訓練的搜尋前檢查一樣，網路本身認得的約六成）。`temperature` 留給弱一點的對手
    - `js/ai-worker.js`（Web Worker）、`js/ai.js`（主執行緒：開 worker、交出 `fen` 和 `repeats`、收回走法）
    - `main.js`：跟電腦下是本機對下加一個 `aiColor`；大廳多一張「跟電腦下」卡片（執白、執黑、隨機，不計時）
-   - 網站多了 `ai/net_0085.onnx`（2026-12-19 換成 `net_0125`）、`vendor/onnxruntime-web/`（只有 WASM 版三個檔）、`tests/ai-engine.test.js`、`tools/ai-bench.html`
+   - 網站多了 `ai/net_0085.onnx`（2026-12-19 換成 `net_0125`，2026-12-22 換成 `net_0158`）、`vendor/onnxruntime-web/`（只有 WASM 版三個檔）、`tests/ai-engine.test.js`、`tools/ai-bench.html`
    - 模型還沒載入好時有下載進度條：worker 自己下載 WASM 和模型、回報進度。GitHub Pages 用 gzip 傳，實際下載約 16 MB
      （`.wasm` 14.8 MB → 3.9 MB；模型 12.9 MB → 11.9 MB，float32 的權重幾乎壓不下去）
    - 大檔直接放進網站 repo。之後要常換模型或放三個模型，再考慮把模型轉成 float16（約減半）或 Git LFS
@@ -492,17 +496,18 @@ ONNX 檔的 metadata 記了 blocks、channels、planes、policy_size 和來源�
 
    ```
    python tools/levels.py random material runs/main/net_0003.pt@1 runs/main/net_0010.pt runs/main/net_0085.pt --games 400 --seed 1
-   python tools/levels.py runs/main/net_0010.pt runs/main/net_0085.pt runs/main/net_0125.pt --games 400 --seed 1
+   python tools/levels.py runs/main/net_0010.pt runs/main/net_0125.pt runs/main/net_0158.pt --games 400 --seed 1
    ```
 
    | 強度 | 網路 | temperature | 跟下一級對下 400 盤 |
    | --- | --- | --- | --- |
    | 弱 | `net_0003`（1.6 小時） | 1（照機率抽） | 對「只算子力、看 1 層」85.5% |
    | 中 | `net_0010`（5.4 小時） | 0 | 98.4% |
-   | 強 | `net_0125`（67 小時） | 0 | 97.0% |
+   | 強 | `net_0158`（84 小時） | 0 | 98.6% |
 
-   「強」原本是 `net_0085`（47 小時，對中 95.6%），2026-12-19 換成最後一份快照 `net_0125`：
+   「強」原本是 `net_0085`（47 小時，對中 95.6%），2026-12-19 換成當時最後一份快照 `net_0125`（67 小時，對中 97.0%）：
    同樣不搜尋，對 `net_0085` 下 400 盤得分 68.5%（Elo +135 ± 37）。
+   2026-12-22 再換成 `net_0158`：對 `net_0125` 下 1,000 盤得分 56.5%（Elo +45 ± 22）。
 4. **還沒做、還沒定的：**
    - 網站上要不要搜尋、搜幾次：桌機一次評估約 25 ms。手機上不搜尋實際玩過、走得很快，但沒有毫秒數；
      要加搜尋的話，先在手機上開網站的 `tools/ai-bench.html` 量
