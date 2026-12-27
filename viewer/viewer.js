@@ -1,8 +1,7 @@
 // 即時畫面：收到 live.json 就更新棋盤、搜尋的候選步、評估條、統計和曲線。
 // 棋盤、棋子、FEN 解析都用 chess 網站專案的檔案。selfplay.py（亂走）寫的 live.json 沒有搜尋和曲線，那些區塊就不顯示。
 import { Board } from '/site/js/board.js';
-import { symbolSheet } from '/site/js/sprite.js';
-import { PIECES, PALETTES } from '/site/pieces/cats.js';
+import { defaultTeams, pieceSheet } from '/site/js/team.js';
 import { Chess } from '/site/vendor/chess.js';
 
 const REASONS = {
@@ -13,7 +12,7 @@ const WINNERS = { w: '白勝', b: '黑勝', draw: '和棋' };
 const PHASES = { selfplay: '自我對弈中', train: '訓練中', eval: '評估中' };
 const PLAYERS = { random: '亂走', 'material:1': '只算子力', 'material:2': '只算子力（兩層）' };
 
-document.body.insertAdjacentHTML('afterbegin', symbolSheet(PIECES, PALETTES, { prefix: 'cat' }));
+for (const team of Object.values(defaultTeams())) document.body.insertAdjacentHTML('afterbegin', pieceSheet(team, 'cat'));
 
 const boardsEl = document.getElementById('boards');
 const views = new Map();   // slot → { board, caption, bar, cands, key }

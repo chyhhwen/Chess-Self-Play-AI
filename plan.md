@@ -318,7 +318,7 @@ AlphaZero 論文也是把三次重複和 50 回合當自動和棋。子力不足
 | 檔案 | 用來 |
 | --- | --- |
 | `js/board.js` | 畫棋盤，`movable: null` 讓它不能拖 |
-| `js/sprite.js` + `pieces/cats.js` | `symbolSheet(PIECES, PALETTES, { prefix: 'cat' })` 產生貓貓棋子，跟 `main.js` 同一個用法 |
+| `js/team.js` | `pieceSheet(team, 'cat')` 產生 `defaultTeams()` 兩隊的貓貓棋子（沒有自定義的原本樣子） |
 | `vendor/chess.js` | 把 FEN 轉成 Board 要的盤面格式，找被將軍的國王 |
 | `css/style.css` | 棋盤樣式，另外再加一點 viewer 自己的版面 |
 
